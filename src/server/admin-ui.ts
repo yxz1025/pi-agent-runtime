@@ -707,8 +707,32 @@ export const ADMIN_UI_HTML = `<!doctype html>
     <section id="tab-skills" class="hidden">
       <div class="sheet">
         <div class="section-block">
-          <h2>编写与管理技能 (SKILL.md)</h2>
-          <p class="section-desc">保存后自动同步至共享存储并广播全集群热刷新；多文件脚本技能可通过 POST /v1/skills/:name/package 上传。</p>
+          <h2>上传本地技能包</h2>
+          <p class="section-desc">直接选择本机已有的技能文件夹（含 SKILL.md 与 scripts/* 等全部文件）或单个 SKILL.md 文件，上传后自动存入对象存储与数据库，多实例与沙箱即时同步。</p>
+          <div class="grid-2">
+            <div class="field">
+              <label for="uploadSkillName">安装后的技能名称（选文件夹自动识别）</label>
+              <input id="uploadSkillName" placeholder="例如：deep-research" />
+            </div>
+            <div class="field">
+              <label for="uploadSkillFolder">选择本地技能文件夹</label>
+              <input id="uploadSkillFolder" type="file" webkitdirectory directory multiple onchange="handleSkillFilesPicked(this.files, true)" />
+            </div>
+            <div class="field">
+              <label for="uploadSkillFiles">或选择单个 / 多个文件（如 SKILL.md）</label>
+              <input id="uploadSkillFiles" type="file" multiple onchange="handleSkillFilesPicked(this.files, false)" />
+            </div>
+          </div>
+          <div id="uploadSkillPreview" class="muted" style="margin-top:10px">尚未选择文件</div>
+          <div class="actions">
+            <button id="uploadSkillBtn" class="primary" onclick="uploadSkillPackage()" disabled>上传并安装技能</button>
+            <button class="secondary" onclick="clearSkillUpload()">清空选择</button>
+          </div>
+        </div>
+
+        <div class="section-block">
+          <h2>在线编写技能 (SKILL.md)</h2>
+          <p class="section-desc">适合快速新建或微调单文件技能；保存后自动同步至共享存储并广播全集群热刷新。</p>
           <div class="grid-2">
             <div class="field">
               <label for="skillName">技能名称</label>
@@ -1102,6 +1126,94 @@ export const ADMIN_UI_HTML = `<!doctype html>
         loadSkills();
         loadHealth();
       } catch (e) { toast(e.message, true); }
+    }
+
+    let pendingSkillFiles = [];
+
+    function handleSkillFilesPicked(fileList, isFolder) {
+      const files = Array.from(fileList || []).filter((f) => {
+        const rel = (f.webkitRelativePath || f.name).replace(/\\\\/g, "/");
+        return !rel.includes("/.git/") && !rel.endsWith("/.DS_Store") && f.name !== ".DS_Store";
+      });
+      if (!files.length) {
+        clearSkillUpload();
+        return;
+      }
+
+      let inferredName = "";
+      pendingSkillFiles = files.map((file) => {
+        const rawRel = (isFolder && file.webkitRelativePath ? file.webkitRelativePath : file.name).replace(/\\\\/g, "/");
+        const parts = rawRel.split("/").filter(Boolean);
+        if (isFolder && parts.length > 1) {
+          if (!inferredName) inferredName = parts[0];
+          return { file, path: parts.slice(1).join("/") };
+        }
+        return { file, path: parts[parts.length - 1] };
+      });
+
+      const nameInput = document.getElementById("uploadSkillName");
+      if (inferredName && !nameInput.value.trim()) {
+        nameInput.value = inferredName.replace(/[^a-zA-Z0-9._-]/g, "-");
+      }
+
+      const totalBytes = pendingSkillFiles.reduce((sum, item) => sum + item.file.size, 0);
+      const previewNames = pendingSkillFiles.slice(0, 6).map((item) => item.path).join(", ");
+      const extra = pendingSkillFiles.length > 6 ? (" 等共 " + pendingSkillFiles.length + " 个文件") : ("（共 " + pendingSkillFiles.length + " 个文件）");
+      document.getElementById("uploadSkillPreview").textContent =
+        "已选择：" + previewNames + extra + " · " + (totalBytes / 1024).toFixed(1) + " KB";
+      document.getElementById("uploadSkillBtn").disabled = false;
+    }
+
+    function clearSkillUpload() {
+      pendingSkillFiles = [];
+      document.getElementById("uploadSkillFolder").value = "";
+      document.getElementById("uploadSkillFiles").value = "";
+      document.getElementById("uploadSkillPreview").textContent = "尚未选择文件";
+      document.getElementById("uploadSkillBtn").disabled = true;
+    }
+
+    function fileToBase64(file) {
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => {
+          const result = String(reader.result || "");
+          const idx = result.indexOf(",");
+          resolve(idx >= 0 ? result.slice(idx + 1) : result);
+        };
+        reader.onerror = () => reject(new Error("读取文件失败: " + file.name));
+        reader.readAsDataURL(file);
+      });
+    }
+
+    async function uploadSkillPackage() {
+      const name = document.getElementById("uploadSkillName").value.trim();
+      if (!name) return toast("请填写技能名称", true);
+      if (!pendingSkillFiles.length) return toast("请先选择技能文件夹或文件", true);
+
+      const btn = document.getElementById("uploadSkillBtn");
+      btn.disabled = true;
+      btn.textContent = "上传中...";
+      try {
+        const encodedFiles = [];
+        for (const item of pendingSkillFiles) {
+          const contentBase64 = await fileToBase64(item.file);
+          encodedFiles.push({ path: item.path, contentBase64 });
+        }
+        await api("/v1/skills/" + encodeURIComponent(name) + "/package", {
+          method: "POST",
+          body: JSON.stringify({ files: encodedFiles }),
+        });
+        toast("技能包 " + name + " 安装成功（" + encodedFiles.length + " 个文件）");
+        document.getElementById("uploadSkillName").value = "";
+        clearSkillUpload();
+        loadSkills();
+        loadHealth();
+      } catch (e) {
+        toast(e.message, true);
+      } finally {
+        btn.textContent = "上传并安装技能";
+        btn.disabled = pendingSkillFiles.length === 0;
+      }
     }
 
     function renderChatSkills(list) {

@@ -22,7 +22,7 @@ import type {
 import { ADMIN_UI_HTML } from "./admin-ui.ts";
 import { verifyApiKey, verifyWebhookSignature } from "./auth.ts";
 
-const MAX_BODY_BYTES = 4 * 1024 * 1024; // 4 MB
+const MAX_BODY_BYTES = 20 * 1024 * 1024; // 20 MB (supports multi-file skill package uploads)
 
 function sendJson(res: ServerResponse, status: number, body: unknown): void {
   const text = JSON.stringify(body);
