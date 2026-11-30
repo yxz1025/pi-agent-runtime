@@ -367,8 +367,8 @@ export class PostgresStateStore implements StateStore {
     const { rows } = await this.getPool().query<{ id: string }>(
       `
         UPDATE ar_runs
-        SET worker_id = $2,
-            lease_expires_at = $3,
+        SET worker_id = $2::text,
+            lease_expires_at = ($3::text)::timestamptz,
             updated_at = NOW(),
             data = jsonb_set(
               jsonb_set(data, '{workerId}', to_jsonb($2::text), true),
@@ -378,7 +378,7 @@ export class PostgresStateStore implements StateStore {
           AND (
             status <> 'running'
             OR worker_id IS NULL
-            OR worker_id = $2
+            OR worker_id = $2::text
             OR lease_expires_at <= NOW()
           )
         RETURNING id
@@ -393,10 +393,10 @@ export class PostgresStateStore implements StateStore {
     await this.getPool().query(
       `
         UPDATE ar_runs
-        SET lease_expires_at = $3,
+        SET lease_expires_at = ($3::text)::timestamptz,
             updated_at = NOW(),
             data = jsonb_set(data, '{leaseExpiresAt}', to_jsonb($3::text), true)
-        WHERE id = $1 AND worker_id = $2
+        WHERE id = $1 AND worker_id = $2::text
       `,
       [runId, workerId, leaseExpiresAt],
     );

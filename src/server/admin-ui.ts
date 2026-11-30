@@ -1289,9 +1289,11 @@ export const ADMIN_UI_HTML = `<!doctype html>
               setChatBusy(false, "完成");
               inspectChatContext();
             } else if (evt.type === "run.failed") {
+              if (!assistantEl.textContent) assistantEl.remove();
               appendChatMsg("error", "执行失败：" + (evt.data?.error?.message || "未知错误"));
               setChatBusy(false, "失败");
             } else if (evt.type === "run.cancelled") {
+              if (!assistantEl.textContent) assistantEl.remove();
               appendChatMsg("system", "任务已取消");
               setChatBusy(false, "已取消");
             }
