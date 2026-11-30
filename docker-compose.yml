@@ -1,0 +1,59 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: agent
+      POSTGRES_PASSWORD: agent_password
+      POSTGRES_DB: agent_runtime
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U agent -d agent_runtime"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  minio:
+    image: minio/minio:latest
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin_password
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    volumes:
+      - minio_data:/data
+
+  agent-runtime:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "8787:8787"
+    environment:
+      RUNTIME_HOST: "0.0.0.0"
+      RUNTIME_PORT: "8787"
+      STORE_TYPE: "postgres"
+      DATABASE_URL: "postgres://agent:agent_password@postgres:5432/agent_runtime"
+      ARTIFACT_STORE_TYPE: "local"
+      RUNTIME_DATA_DIR: "/data"
+      SANDBOX_PROVIDER: "none"
+      ENABLE_ADMIN_UI: "true"
+      ENABLE_CRON_SCHEDULER: "true"
+      RUNTIME_API_KEY: "${RUNTIME_API_KEY:-}"
+      RUNTIME_WEBHOOK_SECRET: "${RUNTIME_WEBHOOK_SECRET:-}"
+      RUNTIME_ENCRYPTION_KEY: "${RUNTIME_ENCRYPTION_KEY:-}"
+      OPENAI_API_KEY: "${OPENAI_API_KEY:-}"
+      DEEPSEEK_API_KEY: "${DEEPSEEK_API_KEY:-}"
+      ANTHROPIC_API_KEY: "${ANTHROPIC_API_KEY:-}"
+    volumes:
+      - runtime_data:/data
+
+volumes:
+  pg_data:
+  minio_data:
+  runtime_data:

@@ -1,0 +1,42 @@
+{
+  "name": "pi-agent-runtime",
+  "version": "0.1.0",
+  "description": "Standalone, domain-agnostic Pi Agent Runtime with Sessions, Context Compaction, Skills, MCP, Built-in External Tools, and Trigger/Run APIs",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "bin": {
+    "agent-runtime": "./dist/cli.js"
+  },
+  "scripts": {
+    "dev": "node --env-file-if-exists=.env --import tsx --watch src/cli.ts",
+    "start": "node --env-file-if-exists=.env dist/cli.js",
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc --noEmit",
+    "test": "tsx --test test/*.test.ts"
+  },
+  "dependencies": {
+    "@earendil-works/pi-agent-core": "1.0.4",
+    "@earendil-works/pi-ai": "1.0.4",
+    "@earendil-works/pi-coding-agent": "1.0.4",
+    "@modelcontextprotocol/sdk": "^1.12.1",
+    "pg": "8.23.1",
+    "typebox": "1.3.27",
+    "yaml": "^2.9.0",
+    "zod": "^4.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^24.13.2",
+    "@types/pg": "^8.0.0",
+    "tsx": "^4.23.5",
+    "typescript": "^5.6.0"
+  }
+}
