@@ -33,6 +33,7 @@ import type {
   UpdateModelSettingsInput,
 } from "../types.ts";
 import { RunExecutor } from "./executor.ts";
+import { BUILTIN_MODEL_PRESETS } from "./model-presets.ts";
 
 const DEFAULT_BUILTIN_TOOLS: BuiltinToolName[] = [
   "http_request",
@@ -250,7 +251,9 @@ export class AgentRuntime {
     };
   }
 
-  async getSanitizedModelSettings(): Promise<SanitizedModelSettings> {
+  async getSanitizedModelSettings(): Promise<
+    SanitizedModelSettings & { presets: typeof BUILTIN_MODEL_PRESETS }
+  > {
     const raw = await this.getModelSettings();
     const providers: Record<string, SanitizedModelProviderSetting> = {};
     for (const [key, item] of Object.entries(raw.providers)) {
@@ -261,6 +264,7 @@ export class AgentRuntime {
       defaultProvider: raw.defaultProvider,
       defaultModelId: raw.defaultModelId,
       providers,
+      presets: BUILTIN_MODEL_PRESETS,
       updatedAt: raw.updatedAt,
     };
   }

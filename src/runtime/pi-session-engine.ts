@@ -28,6 +28,7 @@ import {
   formatContextCapacityMessage,
 } from "./context-budget.ts";
 import { projectContextMessages } from "./context-projector.ts";
+import { getBuiltinModelPreset } from "./model-presets.ts";
 import type { PolicyGuard } from "./policy-guard.ts";
 
 export class ApprovalRequiredSignal extends Error {
@@ -121,10 +122,12 @@ export async function createManagedPiSession(
     opts.modelSettings?.defaultProvider ??
     opts.config.defaultModel.provider;
   const providerSetting = opts.modelSettings?.providers?.[provider];
+  const preset = getBuiltinModelPreset(provider);
   const modelId =
     opts.agentConfig.model ??
     providerSetting?.defaultModel ??
     opts.modelSettings?.defaultModelId ??
+    preset?.defaultModel ??
     opts.config.defaultModel.modelId;
 
   // Register custom OpenAI-compatible provider if baseUrl/apiKey supplied
@@ -137,7 +140,9 @@ export async function createManagedPiSession(
       ? opts.config.providerKeys.deepseekApiKey
       : provider === "openrouter"
       ? opts.config.providerKeys.openrouterApiKey
-      : opts.config.providerKeys.openaiApiKey);
+      : provider === "openai"
+      ? opts.config.providerKeys.openaiApiKey
+      : "");
 
   if (effectiveApiKey) {
     await modelRuntime.setRuntimeApiKey(provider, effectiveApiKey);
@@ -146,29 +151,36 @@ export async function createManagedPiSession(
   const effectiveBaseUrl =
     opts.agentConfig.baseUrl ||
     providerSetting?.baseUrl ||
+    preset?.baseUrl ||
     (provider === "openai-compatible"
       ? opts.config.providerKeys.openaiBaseUrl || "https://api.openai.com/v1"
       : "");
 
-  if (effectiveBaseUrl || provider === "openai-compatible") {
+  if (
+    effectiveBaseUrl &&
+    provider !== "anthropic" &&
+    (provider !== "openai" || Boolean(opts.agentConfig.baseUrl || providerSetting?.baseUrl))
+  ) {
     modelRuntime.registerProvider(provider, {
-      baseUrl: effectiveBaseUrl || "https://api.openai.com/v1",
+      baseUrl: effectiveBaseUrl,
       apiKey: effectiveApiKey || "RUNTIME_KEY",
       api: "openai-completions",
       models: [
         {
           id: modelId,
           name: modelId,
-          reasoning: false,
+          reasoning: modelId.includes("reasoner") || modelId.includes("r1"),
           input: ["text"],
           cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
           contextWindow:
             opts.agentConfig.contextWindow ??
             providerSetting?.contextWindow ??
+            preset?.contextWindow ??
             128_000,
           maxTokens:
             opts.agentConfig.maxOutputTokens ??
             providerSetting?.maxOutputTokens ??
+            preset?.maxOutputTokens ??
             8_192,
         },
       ],

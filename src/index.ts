@@ -57,3 +57,8 @@ export { DockerSandboxProvider } from "./sandbox/docker-sandbox.ts";
 export { KubernetesSandboxProvider } from "./sandbox/k8s-sandbox.ts";
 export { SandboxManager } from "./sandbox/sandbox-manager.ts";
 export { createSandboxTools } from "./tools/sandbox-tools.ts";
+export {
+  BUILTIN_MODEL_PRESETS,
+  getBuiltinModelPreset,
+  type BuiltinModelPreset,
+} from "./runtime/model-presets.ts";
