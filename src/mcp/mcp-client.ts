@@ -4,6 +4,7 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import type { CallerContext, McpServerConfig } from "../types.ts";
+import { isVerifiedBuiltinMcpServer } from "./builtin-mcps.ts";
 
 export interface McpConnectOptions {
   stdioEnabled: boolean;
@@ -21,6 +22,10 @@ function assertStdioAllowed(
   server: McpServerConfig,
   opts: McpConnectOptions,
 ): void {
+  // Built-in verified MCP connectors (e.g. gitlab, jenkins) are always permitted safely
+  if (isVerifiedBuiltinMcpServer(server)) {
+    return;
+  }
   if (!opts.stdioEnabled) {
     throw new Error(
       `MCP stdio transport is disabled (server=${server.id}). Set MCP_STDIO_ENABLED=true to enable.`,
@@ -67,43 +72,91 @@ function formatMcpContent(result: {
   return parts.join("\n") || "(empty result)";
 }
 
+function isDisconnectError(error: unknown): boolean {
+  const msg = (
+    error instanceof Error
+      ? `${error.name} ${error.message} ${String((error as any).code ?? "")}`
+      : String(error ?? "")
+  ).toLowerCase();
+  return (
+    msg.includes("not connected") ||
+    msg.includes("connection closed") ||
+    msg.includes("closed") ||
+    msg.includes("econnreset") ||
+    msg.includes("econnrefused") ||
+    msg.includes("epipe") ||
+    msg.includes("broken pipe") ||
+    msg.includes("socket hang up") ||
+    msg.includes("fetch failed") ||
+    msg.includes("terminated") ||
+    msg.includes("session not found") ||
+    msg.includes("eof")
+  );
+}
+
 export async function connectMcpServer(
   server: McpServerConfig,
   opts: McpConnectOptions,
 ): Promise<ConnectedMcpSession> {
-  const client = new Client(
-    { name: "agent-runtime", version: "0.1.0" },
-    { capabilities: {} },
-  );
-
   const headers = buildMergedHeaders(server, opts.callerContext);
 
-  if (server.transport === "stdio") {
-    assertStdioAllowed(server, opts);
-    const transport = new StdioClientTransport({
-      command: server.command!,
-      args: server.args ?? [],
-      env: {
-        ...(process.env as Record<string, string>),
-        ...(server.env ?? {}),
-      },
-    });
-    await client.connect(transport);
-  } else if (server.transport === "sse") {
-    if (!server.url) throw new Error(`MCP SSE server ${server.id} requires url.`);
-    const transport = new SSEClientTransport(new URL(server.url), {
-      requestInit: { headers },
-    });
-    await client.connect(transport);
-  } else {
-    if (!server.url) {
-      throw new Error(`MCP HTTP server ${server.id} requires url.`);
+  const openClient = async (): Promise<Client> => {
+    const nextClient = new Client(
+      { name: "agent-runtime", version: "0.1.0" },
+      { capabilities: {} },
+    );
+
+    if (server.transport === "stdio") {
+      assertStdioAllowed(server, opts);
+      const transport = new StdioClientTransport({
+        command: server.command!,
+        args: server.args ?? [],
+        env: {
+          ...(process.env as Record<string, string>),
+          ...(server.env ?? {}),
+        },
+      });
+      await nextClient.connect(transport);
+    } else if (server.transport === "sse") {
+      if (!server.url) {
+        throw new Error(`MCP SSE server ${server.id} requires url.`);
+      }
+      const transport = new SSEClientTransport(new URL(server.url), {
+        requestInit: { headers },
+      });
+      await nextClient.connect(transport);
+    } else {
+      if (!server.url) {
+        throw new Error(`MCP HTTP server ${server.id} requires url.`);
+      }
+      const transport = new StreamableHTTPClientTransport(new URL(server.url), {
+        requestInit: { headers },
+      });
+      await nextClient.connect(transport);
     }
-    const transport = new StreamableHTTPClientTransport(new URL(server.url), {
-      requestInit: { headers },
+    return nextClient;
+  };
+
+  let client = await openClient();
+  let closed = false;
+  let reconnecting: Promise<Client> | null = null;
+
+  const reconnect = async (): Promise<Client> => {
+    if (closed) {
+      throw new Error(`MCP session ${server.id} has been closed.`);
+    }
+    if (reconnecting) return reconnecting;
+    reconnecting = (async () => {
+      const oldClient = client;
+      await oldClient.close().catch(() => {});
+      const fresh = await openClient();
+      client = fresh;
+      return fresh;
+    })().finally(() => {
+      reconnecting = null;
     });
-    await client.connect(transport);
-  }
+    return reconnecting;
+  };
 
   const listed = await client.listTools();
   const tools = listed.tools.map((toolDef) => {
@@ -120,12 +173,28 @@ export async function connectMcpServer(
       }) as any,
       exposure: server.exposure,
       async execute(_toolCallId, params) {
-        const result = await client.callTool({
-          name: toolDef.name,
-          arguments: (params && typeof params === "object"
-            ? params
-            : {}) as Record<string, unknown>,
-        });
+        const toolArgs = (
+          params && typeof params === "object" ? params : {}
+        ) as Record<string, unknown>;
+
+        let result;
+        try {
+          result = await client.callTool({
+            name: toolDef.name,
+            arguments: toolArgs,
+          });
+        } catch (err) {
+          if (closed || !isDisconnectError(err)) {
+            throw err;
+          }
+          // Mid-run disconnect detected: transparently reconnect once and retry
+          const freshClient = await reconnect();
+          result = await freshClient.callTool({
+            name: toolDef.name,
+            arguments: toolArgs,
+          });
+        }
+
         const text = formatMcpContent(result as any);
         if ((result as { isError?: boolean }).isError) {
           throw new Error(text);
@@ -143,6 +212,7 @@ export async function connectMcpServer(
     serverId: server.id,
     tools,
     async close() {
+      closed = true;
       await client.close().catch(() => {});
     },
   };

@@ -1,4 +1,6 @@
 import type {
+  AgentHarnessRecord,
+  AgentVersionRecord,
   ArtifactRecord,
   ClusterSignal,
   McpServerConfig,
@@ -7,6 +9,7 @@ import type {
   RuntimeEvent,
   SessionRecord,
   SkillDocument,
+  SpaceRecord,
   TriggerConfig,
 } from "../types.ts";
 import type { RuntimeConfig } from "../config.ts";
@@ -24,7 +27,7 @@ export interface StateStore {
   // Sessions
   getSession(sessionId: string): Promise<SessionRecord | undefined>;
   saveSession(session: SessionRecord): Promise<void>;
-  listSessions(opts?: { includeArchived?: boolean; limit?: number }): Promise<SessionRecord[]>;
+  listSessions(opts?: { includeArchived?: boolean; spaceId?: string; agentId?: string; limit?: number }): Promise<SessionRecord[]>;
   deleteSession(sessionId: string): Promise<boolean>;
 
   // Session Distributed Lock (prevents concurrent runs mutating the same session across replicas)
@@ -41,7 +44,7 @@ export interface StateStore {
   getRun(runId: string): Promise<RunRecord | undefined>;
   getRunByIdempotencyKey(key: string): Promise<RunRecord | undefined>;
   saveRun(run: RunRecord): Promise<void>;
-  listRuns(opts?: { sessionId?: string; limit?: number }): Promise<RunRecord[]>;
+  listRuns(opts?: { sessionId?: string; spaceId?: string; agentId?: string; limit?: number }): Promise<RunRecord[]>;
   claimRun(runId: string, workerId: string, leaseMs: number): Promise<boolean>;
   renewRunLease(runId: string, workerId: string, leaseMs: number): Promise<void>;
   reclaimExpiredRuns(nowIso: string): Promise<RunRecord[]>;
@@ -81,6 +84,76 @@ export interface StateStore {
   saveArtifactRecord(record: ArtifactRecord): Promise<void>;
   getArtifactRecord(artifactId: string): Promise<ArtifactRecord | undefined>;
   listRunArtifacts(runId: string): Promise<ArtifactRecord[]>;
+
+  // Spaces
+  listSpaces(): Promise<SpaceRecord[]>;
+  getSpace(spaceId: string): Promise<SpaceRecord | undefined>;
+  saveSpace(space: SpaceRecord): Promise<void>;
+  deleteSpace(spaceId: string): Promise<boolean>;
+
+  // Agent Harnesses & Versions
+  listAgents(opts?: { spaceId?: string; status?: string; query?: string }): Promise<AgentHarnessRecord[]>;
+  getAgent(agentId: string): Promise<AgentHarnessRecord | undefined>;
+  getAgentByApiKeyHash(apiKeyHash: string): Promise<AgentHarnessRecord | undefined>;
+  saveAgent(agent: AgentHarnessRecord): Promise<void>;
+  deleteAgent(agentId: string): Promise<boolean>;
+
+  listAgentVersions(agentId: string): Promise<AgentVersionRecord[]>;
+  getAgentVersion(agentId: string, version: string): Promise<AgentVersionRecord | undefined>;
+  saveAgentVersion(record: AgentVersionRecord): Promise<void>;
+  deleteAgentVersions(agentId: string): Promise<void>;
+}
+
+export function encryptAgentHarness(
+  agent: AgentHarnessRecord,
+  cipher: SecretCipher,
+): AgentHarnessRecord {
+  return {
+    ...agent,
+    config: {
+      ...agent.config,
+      envVars: cipher.encryptRecord(agent.config.envVars) ?? {},
+    },
+  };
+}
+
+export function decryptAgentHarness(
+  agent: AgentHarnessRecord,
+  cipher: SecretCipher,
+): AgentHarnessRecord {
+  return {
+    ...agent,
+    config: {
+      ...agent.config,
+      envVars: cipher.decryptRecord(agent.config.envVars) ?? {},
+    },
+  };
+}
+
+export function encryptAgentVersion(
+  record: AgentVersionRecord,
+  cipher: SecretCipher,
+): AgentVersionRecord {
+  return {
+    ...record,
+    config: {
+      ...record.config,
+      envVars: cipher.encryptRecord(record.config.envVars) ?? {},
+    },
+  };
+}
+
+export function decryptAgentVersion(
+  record: AgentVersionRecord,
+  cipher: SecretCipher,
+): AgentVersionRecord {
+  return {
+    ...record,
+    config: {
+      ...record.config,
+      envVars: cipher.decryptRecord(record.config.envVars) ?? {},
+    },
+  };
 }
 
 export function encryptMcpServer(

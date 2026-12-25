@@ -96,6 +96,9 @@ export class RunExecutor {
     const run: RunRecord = {
       id: `run_${randomUUID().replace(/-/g, "").slice(0, 16)}`,
       sessionId: session.id,
+      spaceId: input.spaceId ?? session.spaceId,
+      agentId: input.agentId ?? session.agentId,
+      agentVersion: input.agentVersion ?? session.agentVersion,
       idempotencyKey: input.idempotencyKey,
       status: "queued",
       mode: input.mode ?? "async",
@@ -380,6 +383,9 @@ export class RunExecutor {
     const now = new Date().toISOString();
     const session: SessionRecord = {
       id: input.sessionId ?? `sess_${randomUUID().replace(/-/g, "").slice(0, 16)}`,
+      spaceId: input.spaceId,
+      agentId: input.agentId,
+      agentVersion: input.agentVersion,
       createdAt: now,
       updatedAt: now,
       archived: false,

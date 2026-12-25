@@ -2,6 +2,8 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type {
+  AgentHarnessRecord,
+  AgentVersionRecord,
   ArtifactRecord,
   ClusterSignal,
   McpServerConfig,
@@ -10,12 +12,17 @@ import type {
   RuntimeEvent,
   SessionRecord,
   SkillDocument,
+  SpaceRecord,
   TriggerConfig,
 } from "../types.ts";
 import { SecretCipher } from "../infra/crypto.ts";
 import {
+  decryptAgentHarness,
+  decryptAgentVersion,
   decryptMcpServer,
   decryptModelSettings,
+  encryptAgentHarness,
+  encryptAgentVersion,
   encryptMcpServer,
   encryptModelSettings,
   type ClusterSignalListener,
@@ -127,6 +134,35 @@ export class SqliteStateStore implements StateStore {
         data TEXT NOT NULL
       );
       CREATE INDEX IF NOT EXISTS idx_artifacts_run_id ON artifacts(run_id, created_at ASC);
+
+      CREATE TABLE IF NOT EXISTS spaces (
+        id TEXT PRIMARY KEY,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        data TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS agents (
+        id TEXT PRIMARY KEY,
+        space_id TEXT NOT NULL,
+        status TEXT NOT NULL,
+        api_key_hash TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        data TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_agents_space_id ON agents(space_id, updated_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_agents_api_key_hash ON agents(api_key_hash);
+
+      CREATE TABLE IF NOT EXISTS agent_versions (
+        id TEXT PRIMARY KEY,
+        agent_id TEXT NOT NULL,
+        version TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        data TEXT NOT NULL,
+        UNIQUE(agent_id, version)
+      );
+      CREATE INDEX IF NOT EXISTS idx_agent_versions_agent_id ON agent_versions(agent_id, created_at DESC);
     `);
     this.db = db;
   }
@@ -164,19 +200,26 @@ export class SqliteStateStore implements StateStore {
 
   async listSessions(opts?: {
     includeArchived?: boolean;
+    spaceId?: string;
+    agentId?: string;
     limit?: number;
   }): Promise<SessionRecord[]> {
     const limit = opts?.limit ?? 100;
+    const scanLimit = opts?.spaceId || opts?.agentId ? Math.max(limit * 5, 500) : limit;
     const rows = opts?.includeArchived
       ? (this.getDb()
           .prepare("SELECT data FROM sessions ORDER BY updated_at DESC LIMIT ?")
-          .all(limit) as { data: string }[])
+          .all(scanLimit) as { data: string }[])
       : (this.getDb()
           .prepare(
             "SELECT data FROM sessions WHERE archived = 0 ORDER BY updated_at DESC LIMIT ?",
           )
-          .all(limit) as { data: string }[]);
-    return rows.map((row) => JSON.parse(row.data) as SessionRecord);
+          .all(scanLimit) as { data: string }[]);
+    return rows
+      .map((row) => JSON.parse(row.data) as SessionRecord)
+      .filter((item) => !opts?.spaceId || item.spaceId === opts.spaceId)
+      .filter((item) => !opts?.agentId || item.agentId === opts.agentId)
+      .slice(0, limit);
   }
 
   async deleteSession(sessionId: string): Promise<boolean> {
@@ -303,18 +346,28 @@ export class SqliteStateStore implements StateStore {
       );
   }
 
-  async listRuns(opts?: { sessionId?: string; limit?: number }): Promise<RunRecord[]> {
+  async listRuns(opts?: {
+    sessionId?: string;
+    spaceId?: string;
+    agentId?: string;
+    limit?: number;
+  }): Promise<RunRecord[]> {
     const limit = opts?.limit ?? 100;
+    const scanLimit = opts?.spaceId || opts?.agentId ? Math.max(limit * 5, 500) : limit;
     const rows = opts?.sessionId
       ? (this.getDb()
           .prepare(
             "SELECT data FROM runs WHERE session_id = ? ORDER BY created_at DESC LIMIT ?",
           )
-          .all(opts.sessionId, limit) as { data: string }[])
+          .all(opts.sessionId, scanLimit) as { data: string }[])
       : (this.getDb()
           .prepare("SELECT data FROM runs ORDER BY created_at DESC LIMIT ?")
-          .all(limit) as { data: string }[]);
-    return rows.map((row) => JSON.parse(row.data) as RunRecord);
+          .all(scanLimit) as { data: string }[]);
+    return rows
+      .map((row) => JSON.parse(row.data) as RunRecord)
+      .filter((item) => !opts?.spaceId || item.spaceId === opts.spaceId)
+      .filter((item) => !opts?.agentId || item.agentId === opts.agentId)
+      .slice(0, limit);
   }
 
   async claimRun(runId: string, workerId: string, leaseMs: number): Promise<boolean> {
@@ -564,5 +617,160 @@ export class SqliteStateStore implements StateStore {
       .prepare("SELECT data FROM artifacts WHERE run_id = ? ORDER BY created_at ASC")
       .all(runId) as { data: string }[];
     return rows.map((row) => JSON.parse(row.data) as ArtifactRecord);
+  }
+
+  async listSpaces(): Promise<SpaceRecord[]> {
+    const rows = this.getDb()
+      .prepare("SELECT data FROM spaces ORDER BY created_at ASC")
+      .all() as { data: string }[];
+    return rows.map((row) => JSON.parse(row.data) as SpaceRecord);
+  }
+
+  async getSpace(spaceId: string): Promise<SpaceRecord | undefined> {
+    const row = this.getDb()
+      .prepare("SELECT data FROM spaces WHERE id = ?")
+      .get(spaceId) as { data: string } | undefined;
+    return row ? (JSON.parse(row.data) as SpaceRecord) : undefined;
+  }
+
+  async saveSpace(space: SpaceRecord): Promise<void> {
+    this.getDb()
+      .prepare(`
+        INSERT INTO spaces (id, created_at, updated_at, data)
+        VALUES (?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          updated_at = excluded.updated_at,
+          data = excluded.data
+      `)
+      .run(space.id, space.createdAt, space.updatedAt, JSON.stringify(space));
+  }
+
+  async deleteSpace(spaceId: string): Promise<boolean> {
+    const result = this.getDb()
+      .prepare("DELETE FROM spaces WHERE id = ?")
+      .run(spaceId);
+    return Number(result.changes) > 0;
+  }
+
+  async listAgents(opts?: {
+    spaceId?: string;
+    status?: string;
+    query?: string;
+  }): Promise<AgentHarnessRecord[]> {
+    const rows = opts?.spaceId
+      ? (this.getDb()
+          .prepare("SELECT data FROM agents WHERE space_id = ? ORDER BY updated_at DESC")
+          .all(opts.spaceId) as { data: string }[])
+      : (this.getDb()
+          .prepare("SELECT data FROM agents ORDER BY updated_at DESC")
+          .all() as { data: string }[]);
+    const q = opts?.query?.trim().toLowerCase();
+    return rows
+      .map((row) => decryptAgentHarness(JSON.parse(row.data) as AgentHarnessRecord, this.cipher))
+      .filter((item) => !opts?.status || item.status === opts.status)
+      .filter(
+        (item) =>
+          !q ||
+          item.name.toLowerCase().includes(q) ||
+          item.id.toLowerCase().includes(q) ||
+          item.description.toLowerCase().includes(q),
+      );
+  }
+
+  async getAgent(agentId: string): Promise<AgentHarnessRecord | undefined> {
+    const row = this.getDb()
+      .prepare("SELECT data FROM agents WHERE id = ?")
+      .get(agentId) as { data: string } | undefined;
+    return row
+      ? decryptAgentHarness(JSON.parse(row.data) as AgentHarnessRecord, this.cipher)
+      : undefined;
+  }
+
+  async getAgentByApiKeyHash(apiKeyHash: string): Promise<AgentHarnessRecord | undefined> {
+    const row = this.getDb()
+      .prepare("SELECT data FROM agents WHERE api_key_hash = ?")
+      .get(apiKeyHash) as { data: string } | undefined;
+    return row
+      ? decryptAgentHarness(JSON.parse(row.data) as AgentHarnessRecord, this.cipher)
+      : undefined;
+  }
+
+  async saveAgent(agent: AgentHarnessRecord): Promise<void> {
+    const encrypted = encryptAgentHarness(agent, this.cipher);
+    this.getDb()
+      .prepare(`
+        INSERT INTO agents (id, space_id, status, api_key_hash, created_at, updated_at, data)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          space_id = excluded.space_id,
+          status = excluded.status,
+          api_key_hash = excluded.api_key_hash,
+          updated_at = excluded.updated_at,
+          data = excluded.data
+      `)
+      .run(
+        agent.id,
+        agent.spaceId,
+        agent.status,
+        agent.apiKeyHash ?? null,
+        agent.createdAt,
+        agent.updatedAt,
+        JSON.stringify(encrypted),
+      );
+  }
+
+  async deleteAgent(agentId: string): Promise<boolean> {
+    this.getDb()
+      .prepare("DELETE FROM agent_versions WHERE agent_id = ?")
+      .run(agentId);
+    const result = this.getDb()
+      .prepare("DELETE FROM agents WHERE id = ?")
+      .run(agentId);
+    return Number(result.changes) > 0;
+  }
+
+  async listAgentVersions(agentId: string): Promise<AgentVersionRecord[]> {
+    const rows = this.getDb()
+      .prepare("SELECT data FROM agent_versions WHERE agent_id = ? ORDER BY created_at DESC")
+      .all(agentId) as { data: string }[];
+    return rows.map((row) =>
+      decryptAgentVersion(JSON.parse(row.data) as AgentVersionRecord, this.cipher),
+    );
+  }
+
+  async getAgentVersion(
+    agentId: string,
+    version: string,
+  ): Promise<AgentVersionRecord | undefined> {
+    const row = this.getDb()
+      .prepare("SELECT data FROM agent_versions WHERE agent_id = ? AND version = ?")
+      .get(agentId, version) as { data: string } | undefined;
+    return row
+      ? decryptAgentVersion(JSON.parse(row.data) as AgentVersionRecord, this.cipher)
+      : undefined;
+  }
+
+  async saveAgentVersion(record: AgentVersionRecord): Promise<void> {
+    const encrypted = encryptAgentVersion(record, this.cipher);
+    this.getDb()
+      .prepare(`
+        INSERT INTO agent_versions (id, agent_id, version, created_at, data)
+        VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT(agent_id, version) DO UPDATE SET
+          data = excluded.data
+      `)
+      .run(
+        record.id,
+        record.agentId,
+        record.version,
+        record.createdAt,
+        JSON.stringify(encrypted),
+      );
+  }
+
+  async deleteAgentVersions(agentId: string): Promise<void> {
+    this.getDb()
+      .prepare("DELETE FROM agent_versions WHERE agent_id = ?")
+      .run(agentId);
   }
 }

@@ -7,20 +7,28 @@ import {
 import type { AddressInfo } from "node:net";
 import type { AgentRuntime } from "../runtime/runtime.ts";
 import type {
+  AgentHarnessStatus,
   ApproveRunInput,
   CallerContext,
+  CreateAgentInput,
   CreateSessionInput,
+  CreateSpaceInput,
   InstallSkillPackageInput,
   McpServerConfig,
   ResumeRunInput,
   RunMode,
   StartRunInput,
   TriggerConfig,
+  UpdateAgentInput,
   UpdateModelSettingsInput,
   UpsertSkillInput,
 } from "../types.ts";
 import { ADMIN_UI_HTML } from "./admin-ui.ts";
-import { verifyApiKey, verifyWebhookSignature } from "./auth.ts";
+import {
+  extractBearerToken,
+  verifyApiKey,
+  verifyWebhookSignature,
+} from "./auth.ts";
 
 const MAX_BODY_BYTES = 20 * 1024 * 1024; // 20 MB (supports multi-file skill package uploads)
 
@@ -191,9 +199,207 @@ export async function startRuntimeHttpServer(
         return sendJson(res, run.mode === "sync" ? 200 : 202, run);
       }
 
+      // Agent-dedicated Data Plane endpoint: POST /v1/agents/:agentId/runs
+      // Accepts either global RUNTIME_API_KEY or this Agent's dedicated ar_ag_* API key.
+      const agentRunMatch = pathname.match(/^\/v1\/agents\/([^/]+)\/runs$/);
+      if (method === "POST" && agentRunMatch) {
+        const agentId = decodeURIComponent(agentRunMatch[1]);
+        const token = extractBearerToken(req);
+        let authorized = false;
+        if (token && token.startsWith("ar_ag_")) {
+          const matchedAgent = await runtime.authenticateAgentApiKey(token);
+          authorized = Boolean(matchedAgent && matchedAgent.id === agentId);
+        } else {
+          authorized = verifyApiKey(req, runtime.config.apiKey);
+        }
+        if (!authorized) {
+          return sendError(
+            res,
+            401,
+            "UNAUTHORIZED",
+            "Invalid or missing Agent API key or Bearer token.",
+          );
+        }
+
+        const { data } = await readJsonBody<StartRunInput>(req);
+        if (!data.input?.prompt) {
+          return sendError(res, 400, "INVALID_INPUT", "input.prompt is required.");
+        }
+        if (!data.idempotencyKey && req.headers["idempotency-key"]) {
+          data.idempotencyKey = String(req.headers["idempotency-key"]);
+        }
+        const acceptStream =
+          data.mode === "stream" ||
+          String(req.headers.accept ?? "").includes("text/event-stream");
+        if (acceptStream && !data.mode) {
+          data.mode = "stream";
+        }
+        const run = await runtime.startAgentRun(agentId, data);
+        if (data.mode === "stream") {
+          return streamRunEvents(res, runtime, run.id);
+        }
+        return sendJson(res, run.mode === "sync" ? 200 : 202, run);
+      }
+
       // All other /v1/* endpoints require API key (when configured)
       if (!verifyApiKey(req, runtime.config.apiKey)) {
         return sendError(res, 401, "UNAUTHORIZED", "Invalid or missing Bearer API key.");
+      }
+
+      // ===== Admin: Spaces =====
+      if (pathname === "/v1/admin/spaces") {
+        if (method === "GET") {
+          const spaces = await runtime.listSpaces();
+          return sendJson(res, 200, { spaces });
+        }
+        if (method === "POST") {
+          const { data } = await readJsonBody<CreateSpaceInput>(req);
+          const space = await runtime.createSpace(data);
+          return sendJson(res, 201, space);
+        }
+      }
+      const adminSpaceMatch = pathname.match(/^\/v1\/admin\/spaces\/([^/]+)$/);
+      if (adminSpaceMatch && method === "DELETE") {
+        const spaceId = decodeURIComponent(adminSpaceMatch[1]);
+        const deleted = await runtime.deleteSpace(spaceId);
+        return sendJson(res, deleted ? 200 : 404, { deleted });
+      }
+
+      // ===== Admin: Agent Harnesses =====
+      if (pathname === "/v1/admin/agents") {
+        if (method === "GET") {
+          const spaceId = url.searchParams.get("spaceId") ?? undefined;
+          const statusParam = url.searchParams.get("status") ?? undefined;
+          const status =
+            statusParam === "healthy" ||
+            statusParam === "error" ||
+            statusParam === "stopped"
+              ? (statusParam as AgentHarnessStatus)
+              : undefined;
+          const search = url.searchParams.get("search") ?? undefined;
+          const result = await runtime.listAgents({ spaceId, status, search });
+          return sendJson(res, 200, result);
+        }
+        if (method === "POST") {
+          const { data } = await readJsonBody<CreateAgentInput>(req);
+          const created = await runtime.createAgent(data);
+          return sendJson(res, 201, created);
+        }
+      }
+
+      const adminAgentMatch = pathname.match(/^\/v1\/admin\/agents\/([^/]+)$/);
+      if (adminAgentMatch) {
+        const agentId = decodeURIComponent(adminAgentMatch[1]);
+        if (method === "GET") {
+          const agent = await runtime.getSanitizedAgent(agentId);
+          if (!agent) {
+            return sendError(res, 404, "AGENT_NOT_FOUND", `Agent "${agentId}" not found.`);
+          }
+          return sendJson(res, 200, agent);
+        }
+        if (method === "PUT") {
+          const { data } = await readJsonBody<UpdateAgentInput>(req);
+          const updated = await runtime.updateAgent(agentId, data);
+          return sendJson(res, 200, updated);
+        }
+        if (method === "DELETE") {
+          const deleted = await runtime.deleteAgent(agentId);
+          return sendJson(res, deleted ? 200 : 404, { deleted });
+        }
+      }
+
+      const adminAgentVersionsMatch = pathname.match(
+        /^\/v1\/admin\/agents\/([^/]+)\/versions$/,
+      );
+      if (method === "GET" && adminAgentVersionsMatch) {
+        const agentId = decodeURIComponent(adminAgentVersionsMatch[1]);
+        const versions = await runtime.listAgentVersions(agentId);
+        return sendJson(res, 200, { versions });
+      }
+
+      const adminAgentActivateMatch = pathname.match(
+        /^\/v1\/admin\/agents\/([^/]+)\/versions\/([^/]+)\/activate$/,
+      );
+      if (method === "POST" && adminAgentActivateMatch) {
+        const agentId = decodeURIComponent(adminAgentActivateMatch[1]);
+        const version = decodeURIComponent(adminAgentActivateMatch[2]);
+        const updated = await runtime.activateAgentVersion(agentId, version);
+        return sendJson(res, 200, updated);
+      }
+
+      const adminAgentRotateKeyMatch = pathname.match(
+        /^\/v1\/admin\/agents\/([^/]+)\/api-key\/rotate$/,
+      );
+      if (method === "POST" && adminAgentRotateKeyMatch) {
+        const agentId = decodeURIComponent(adminAgentRotateKeyMatch[1]);
+        const rotated = await runtime.rotateAgentApiKey(agentId);
+        return sendJson(res, 200, rotated);
+      }
+
+      const adminAgentSessionsMatch = pathname.match(
+        /^\/v1\/admin\/agents\/([^/]+)\/sessions$/,
+      );
+      if (method === "GET" && adminAgentSessionsMatch) {
+        const agentId = decodeURIComponent(adminAgentSessionsMatch[1]);
+        const limit = Number(url.searchParams.get("limit") ?? "100");
+        const sessions = await runtime.listSessions({ agentId, limit });
+        return sendJson(res, 200, { sessions });
+      }
+
+      const adminAgentSessionCompactMatch = pathname.match(
+        /^\/v1\/admin\/agents\/([^/]+)\/sessions\/([^/]+)\/compact$/,
+      );
+      if (method === "POST" && adminAgentSessionCompactMatch) {
+        const sessionId = decodeURIComponent(adminAgentSessionCompactMatch[2]);
+        const { data } = await readJsonBody<{ instructions?: string }>(req);
+        const summary = await runtime.compactSession(sessionId, data.instructions);
+        return sendJson(res, 200, summary);
+      }
+
+      const adminAgentRunsMatch = pathname.match(
+        /^\/v1\/admin\/agents\/([^/]+)\/runs$/,
+      );
+      if (method === "GET" && adminAgentRunsMatch) {
+        const agentId = decodeURIComponent(adminAgentRunsMatch[1]);
+        const limit = Number(url.searchParams.get("limit") ?? "100");
+        const runs = await runtime.listRuns({ agentId, limit });
+        return sendJson(res, 200, { runs });
+      }
+
+      const adminAgentTriggersMatch = pathname.match(
+        /^\/v1\/admin\/agents\/([^/]+)\/triggers$/,
+      );
+      if (adminAgentTriggersMatch) {
+        const agentId = decodeURIComponent(adminAgentTriggersMatch[1]);
+        if (method === "GET") {
+          const all = await runtime.triggers.list();
+          return sendJson(res, 200, {
+            triggers: all.filter((t) => t.agentId === agentId),
+          });
+        }
+        if (method === "POST") {
+          const agent = await runtime.getAgent(agentId);
+          if (!agent) {
+            return sendError(res, 404, "AGENT_NOT_FOUND", `Agent "${agentId}" not found.`);
+          }
+          const { data } = await readJsonBody<
+            Omit<TriggerConfig, "id" | "createdAt" | "updatedAt"> & {
+              id?: string;
+            }
+          >(req);
+          if (!data.promptTemplate) {
+            return sendError(res, 400, "INVALID_INPUT", "promptTemplate is required.");
+          }
+          const triggerId =
+            data.id?.trim() ||
+            `trg_${agentId.slice(-6)}_${Date.now().toString(36)}`;
+          const saved = await runtime.triggers.upsert(triggerId, {
+            ...data,
+            spaceId: agent.spaceId,
+            agentId: agent.id,
+          });
+          return sendJson(res, 201, saved);
+        }
       }
 
       // ===== Sessions =====
@@ -205,7 +411,14 @@ export async function startRuntimeHttpServer(
       if (method === "GET" && pathname === "/v1/sessions") {
         const includeArchived = url.searchParams.get("includeArchived") === "true";
         const limit = Number(url.searchParams.get("limit") ?? "100");
-        const sessions = await runtime.listSessions({ includeArchived, limit });
+        const spaceId = url.searchParams.get("spaceId") ?? undefined;
+        const agentId = url.searchParams.get("agentId") ?? undefined;
+        const sessions = await runtime.listSessions({
+          includeArchived,
+          limit,
+          spaceId,
+          agentId,
+        });
         return sendJson(res, 200, { sessions });
       }
       const sessionMatch = pathname.match(/^\/v1\/sessions\/([^/]+)$/);
@@ -252,8 +465,10 @@ export async function startRuntimeHttpServer(
       }
       if (method === "GET" && pathname === "/v1/runs") {
         const sessionId = url.searchParams.get("sessionId") ?? undefined;
+        const spaceId = url.searchParams.get("spaceId") ?? undefined;
+        const agentId = url.searchParams.get("agentId") ?? undefined;
         const limit = Number(url.searchParams.get("limit") ?? "100");
-        const runs = await runtime.listRuns({ sessionId, limit });
+        const runs = await runtime.listRuns({ sessionId, spaceId, agentId, limit });
         return sendJson(res, 200, { runs });
       }
       const runMatch = pathname.match(/^\/v1\/runs\/([^/]+)$/);
@@ -332,6 +547,19 @@ export async function startRuntimeHttpServer(
           const updated = await runtime.updateModelSettings(data);
           return sendJson(res, 200, updated);
         }
+      }
+      if (method === "POST" && pathname === "/v1/models/catalog") {
+        const { data } = await readJsonBody<{
+          provider: string;
+          baseUrl?: string;
+          apiKey?: string;
+          persist?: boolean;
+        }>(req);
+        if (!data.provider) {
+          return sendError(res, 400, "INVALID_INPUT", "provider is required.");
+        }
+        const catalog = await runtime.fetchModelCatalog(data);
+        return sendJson(res, 200, catalog);
       }
 
       // ===== Skills =====
@@ -414,6 +642,20 @@ export async function startRuntimeHttpServer(
       }
 
       // ===== MCP Servers =====
+      if (method === "GET" && pathname === "/v1/mcps/builtins") {
+        const builtins = await runtime.listBuiltinMcps();
+        return sendJson(res, 200, { builtins });
+      }
+      const builtinMcpMatch = pathname.match(/^\/v1\/mcps\/builtins\/([^/]+)$/);
+      if (method === "PUT" && builtinMcpMatch) {
+        const builtinId = decodeURIComponent(builtinMcpMatch[1]);
+        const { data } = await readJsonBody<Record<string, unknown>>(req);
+        const status = await runtime.configureBuiltinMcp(
+          builtinId as "gitlab" | "jenkins",
+          data,
+        );
+        return sendJson(res, 200, status);
+      }
       if (method === "GET" && pathname === "/v1/mcps") {
         const mcps = await runtime.listSanitizedMcpServers();
         return sendJson(res, 200, { mcps });

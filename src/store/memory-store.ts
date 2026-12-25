@@ -1,4 +1,6 @@
 import type {
+  AgentHarnessRecord,
+  AgentVersionRecord,
   ArtifactRecord,
   ClusterSignal,
   McpServerConfig,
@@ -7,12 +9,17 @@ import type {
   RuntimeEvent,
   SessionRecord,
   SkillDocument,
+  SpaceRecord,
   TriggerConfig,
 } from "../types.ts";
 import { SecretCipher } from "../infra/crypto.ts";
 import {
+  decryptAgentHarness,
+  decryptAgentVersion,
   decryptMcpServer,
   decryptModelSettings,
+  encryptAgentHarness,
+  encryptAgentVersion,
   encryptMcpServer,
   encryptModelSettings,
   type ClusterSignalListener,
@@ -39,6 +46,9 @@ export class MemoryStateStore implements StateStore {
   private readonly mcpServers = new Map<string, McpServerConfig>();
   private readonly signalListeners = new Set<ClusterSignalListener>();
   private readonly artifacts = new Map<string, ArtifactRecord>();
+  private readonly spaces = new Map<string, SpaceRecord>();
+  private readonly agents = new Map<string, AgentHarnessRecord>();
+  private readonly agentVersions = new Map<string, AgentVersionRecord[]>();
   private modelSettings: ModelSettings | undefined;
 
   constructor(private readonly cipher = new SecretCipher()) {}
@@ -57,10 +67,14 @@ export class MemoryStateStore implements StateStore {
 
   async listSessions(opts?: {
     includeArchived?: boolean;
+    spaceId?: string;
+    agentId?: string;
     limit?: number;
   }): Promise<SessionRecord[]> {
     const items = [...this.sessions.values()]
       .filter((item) => opts?.includeArchived || !item.archived)
+      .filter((item) => !opts?.spaceId || item.spaceId === opts.spaceId)
+      .filter((item) => !opts?.agentId || item.agentId === opts.agentId)
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
     return items.slice(0, opts?.limit ?? 100).map(clone);
   }
@@ -133,9 +147,16 @@ export class MemoryStateStore implements StateStore {
     }
   }
 
-  async listRuns(opts?: { sessionId?: string; limit?: number }): Promise<RunRecord[]> {
+  async listRuns(opts?: {
+    sessionId?: string;
+    spaceId?: string;
+    agentId?: string;
+    limit?: number;
+  }): Promise<RunRecord[]> {
     const items = [...this.runs.values()]
       .filter((item) => !opts?.sessionId || item.sessionId === opts.sessionId)
+      .filter((item) => !opts?.spaceId || item.spaceId === opts.spaceId)
+      .filter((item) => !opts?.agentId || item.agentId === opts.agentId)
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
     return items.slice(0, opts?.limit ?? 100).map(clone);
   }
@@ -303,5 +324,97 @@ export class MemoryStateStore implements StateStore {
       .filter((item) => item.runId === runId)
       .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
       .map(clone);
+  }
+
+  async listSpaces(): Promise<SpaceRecord[]> {
+    return [...this.spaces.values()]
+      .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+      .map(clone);
+  }
+
+  async getSpace(spaceId: string): Promise<SpaceRecord | undefined> {
+    const found = this.spaces.get(spaceId);
+    return found ? clone(found) : undefined;
+  }
+
+  async saveSpace(space: SpaceRecord): Promise<void> {
+    this.spaces.set(space.id, clone(space));
+  }
+
+  async deleteSpace(spaceId: string): Promise<boolean> {
+    return this.spaces.delete(spaceId);
+  }
+
+  async listAgents(opts?: {
+    spaceId?: string;
+    status?: string;
+    query?: string;
+  }): Promise<AgentHarnessRecord[]> {
+    const q = opts?.query?.trim().toLowerCase();
+    return [...this.agents.values()]
+      .map((item) => decryptAgentHarness(clone(item), this.cipher))
+      .filter((item) => !opts?.spaceId || item.spaceId === opts.spaceId)
+      .filter((item) => !opts?.status || item.status === opts.status)
+      .filter(
+        (item) =>
+          !q ||
+          item.name.toLowerCase().includes(q) ||
+          item.id.toLowerCase().includes(q) ||
+          item.description.toLowerCase().includes(q),
+      )
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  }
+
+  async getAgent(agentId: string): Promise<AgentHarnessRecord | undefined> {
+    const found = this.agents.get(agentId);
+    return found ? decryptAgentHarness(clone(found), this.cipher) : undefined;
+  }
+
+  async getAgentByApiKeyHash(apiKeyHash: string): Promise<AgentHarnessRecord | undefined> {
+    for (const item of this.agents.values()) {
+      if (item.apiKeyHash && item.apiKeyHash === apiKeyHash) {
+        return decryptAgentHarness(clone(item), this.cipher);
+      }
+    }
+    return undefined;
+  }
+
+  async saveAgent(agent: AgentHarnessRecord): Promise<void> {
+    this.agents.set(agent.id, encryptAgentHarness(clone(agent), this.cipher));
+  }
+
+  async deleteAgent(agentId: string): Promise<boolean> {
+    this.agentVersions.delete(agentId);
+    return this.agents.delete(agentId);
+  }
+
+  async listAgentVersions(agentId: string): Promise<AgentVersionRecord[]> {
+    const list = this.agentVersions.get(agentId) ?? [];
+    return [...list]
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      .map((item) => decryptAgentVersion(clone(item), this.cipher));
+  }
+
+  async getAgentVersion(
+    agentId: string,
+    version: string,
+  ): Promise<AgentVersionRecord | undefined> {
+    const found = (this.agentVersions.get(agentId) ?? []).find(
+      (item) => item.version === version,
+    );
+    return found ? decryptAgentVersion(clone(found), this.cipher) : undefined;
+  }
+
+  async saveAgentVersion(record: AgentVersionRecord): Promise<void> {
+    const encrypted = encryptAgentVersion(clone(record), this.cipher);
+    const list = this.agentVersions.get(record.agentId) ?? [];
+    const idx = list.findIndex((item) => item.version === record.version);
+    if (idx >= 0) list[idx] = encrypted;
+    else list.push(encrypted);
+    this.agentVersions.set(record.agentId, list);
+  }
+
+  async deleteAgentVersions(agentId: string): Promise<void> {
+    this.agentVersions.delete(agentId);
   }
 }

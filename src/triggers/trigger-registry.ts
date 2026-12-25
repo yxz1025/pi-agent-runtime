@@ -83,6 +83,8 @@ export class TriggerRegistry {
 
     return this.startRun({
       sessionId: trigger.sessionId,
+      spaceId: trigger.spaceId,
+      agentId: trigger.agentId,
       idempotencyKey: opts.idempotencyKey,
       mode: opts.mode ?? "async",
       agent: trigger.agent,

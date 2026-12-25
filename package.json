@@ -28,6 +28,8 @@
     "@earendil-works/pi-ai": "1.0.4",
     "@earendil-works/pi-codemode": "1.0.4",
     "@earendil-works/pi-coding-agent": "1.0.4",
+    "@kud/mcp-jenkins": "2.3.0",
+    "@masuratech/gitlab-mcp-server": "1.0.0",
     "@modelcontextprotocol/sdk": "^1.12.1",
     "pg": "8.23.1",
     "typebox": "1.3.27",

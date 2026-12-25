@@ -1,4 +1,6 @@
 import type {
+  AgentHarnessRecord,
+  AgentVersionRecord,
   ArtifactRecord,
   ClusterSignal,
   McpServerConfig,
@@ -7,12 +9,17 @@ import type {
   RuntimeEvent,
   SessionRecord,
   SkillDocument,
+  SpaceRecord,
   TriggerConfig,
 } from "../types.ts";
 import { SecretCipher } from "../infra/crypto.ts";
 import {
+  decryptAgentHarness,
+  decryptAgentVersion,
   decryptMcpServer,
   decryptModelSettings,
+  encryptAgentHarness,
+  encryptAgentVersion,
   encryptMcpServer,
   encryptModelSettings,
   type ClusterSignalListener,
@@ -148,6 +155,35 @@ export class PostgresStateStore implements StateStore {
         data JSONB NOT NULL
       );
       CREATE INDEX IF NOT EXISTS idx_ar_artifacts_run_id ON ar_artifacts(run_id, created_at ASC);
+
+      CREATE TABLE IF NOT EXISTS ar_spaces (
+        id TEXT PRIMARY KEY,
+        created_at TIMESTAMPTZ NOT NULL,
+        updated_at TIMESTAMPTZ NOT NULL,
+        data JSONB NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS ar_agents (
+        id TEXT PRIMARY KEY,
+        space_id TEXT NOT NULL,
+        status TEXT NOT NULL,
+        api_key_hash TEXT,
+        created_at TIMESTAMPTZ NOT NULL,
+        updated_at TIMESTAMPTZ NOT NULL,
+        data JSONB NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_ar_agents_space_id ON ar_agents(space_id, updated_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_ar_agents_api_key_hash ON ar_agents(api_key_hash);
+
+      CREATE TABLE IF NOT EXISTS ar_agent_versions (
+        id TEXT PRIMARY KEY,
+        agent_id TEXT NOT NULL,
+        version TEXT NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL,
+        data JSONB NOT NULL,
+        UNIQUE(agent_id, version)
+      );
+      CREATE INDEX IF NOT EXISTS idx_ar_agent_versions_agent_id ON ar_agent_versions(agent_id, created_at DESC);
     `);
     this.pool = pool;
 
@@ -210,13 +246,28 @@ export class PostgresStateStore implements StateStore {
 
   async listSessions(opts?: {
     includeArchived?: boolean;
+    spaceId?: string;
+    agentId?: string;
     limit?: number;
   }): Promise<SessionRecord[]> {
     const limit = opts?.limit ?? 100;
-    const query = opts?.includeArchived
-      ? "SELECT data FROM ar_sessions ORDER BY updated_at DESC LIMIT $1"
-      : "SELECT data FROM ar_sessions WHERE archived = FALSE ORDER BY updated_at DESC LIMIT $1";
-    const { rows } = await this.getPool().query<{ data: SessionRecord }>(query, [limit]);
+    const clauses: string[] = [];
+    const params: unknown[] = [];
+    if (!opts?.includeArchived) clauses.push("archived = FALSE");
+    if (opts?.spaceId) {
+      params.push(opts.spaceId);
+      clauses.push(`data->>'spaceId' = $${params.length}`);
+    }
+    if (opts?.agentId) {
+      params.push(opts.agentId);
+      clauses.push(`data->>'agentId' = $${params.length}`);
+    }
+    params.push(limit);
+    const where = clauses.length ? `WHERE ${clauses.join(" AND ")}` : "";
+    const { rows } = await this.getPool().query<{ data: SessionRecord }>(
+      `SELECT data FROM ar_sessions ${where} ORDER BY updated_at DESC LIMIT $${params.length}`,
+      params,
+    );
     return rows.map((row: { data: SessionRecord }) => row.data);
   }
 
@@ -348,17 +399,33 @@ export class PostgresStateStore implements StateStore {
     );
   }
 
-  async listRuns(opts?: { sessionId?: string; limit?: number }): Promise<RunRecord[]> {
+  async listRuns(opts?: {
+    sessionId?: string;
+    spaceId?: string;
+    agentId?: string;
+    limit?: number;
+  }): Promise<RunRecord[]> {
     const limit = opts?.limit ?? 100;
-    const { rows } = opts?.sessionId
-      ? await this.getPool().query<{ data: RunRecord }>(
-          "SELECT data FROM ar_runs WHERE session_id = $1 ORDER BY created_at DESC LIMIT $2",
-          [opts.sessionId, limit],
-        )
-      : await this.getPool().query<{ data: RunRecord }>(
-          "SELECT data FROM ar_runs ORDER BY created_at DESC LIMIT $1",
-          [limit],
-        );
+    const clauses: string[] = [];
+    const params: unknown[] = [];
+    if (opts?.sessionId) {
+      params.push(opts.sessionId);
+      clauses.push(`session_id = $${params.length}`);
+    }
+    if (opts?.spaceId) {
+      params.push(opts.spaceId);
+      clauses.push(`data->>'spaceId' = $${params.length}`);
+    }
+    if (opts?.agentId) {
+      params.push(opts.agentId);
+      clauses.push(`data->>'agentId' = $${params.length}`);
+    }
+    params.push(limit);
+    const where = clauses.length ? `WHERE ${clauses.join(" AND ")}` : "";
+    const { rows } = await this.getPool().query<{ data: RunRecord }>(
+      `SELECT data FROM ar_runs ${where} ORDER BY created_at DESC LIMIT $${params.length}`,
+      params,
+    );
     return rows.map((row: { data: RunRecord }) => row.data);
   }
 
@@ -645,5 +712,171 @@ export class PostgresStateStore implements StateStore {
       [runId],
     );
     return rows.map((row: { data: ArtifactRecord }) => row.data);
+  }
+
+  async listSpaces(): Promise<SpaceRecord[]> {
+    const { rows } = await this.getPool().query<{ data: SpaceRecord }>(
+      "SELECT data FROM ar_spaces ORDER BY created_at ASC",
+    );
+    return rows.map((row: { data: SpaceRecord }) => row.data);
+  }
+
+  async getSpace(spaceId: string): Promise<SpaceRecord | undefined> {
+    const { rows } = await this.getPool().query<{ data: SpaceRecord }>(
+      "SELECT data FROM ar_spaces WHERE id = $1",
+      [spaceId],
+    );
+    return rows[0]?.data;
+  }
+
+  async saveSpace(space: SpaceRecord): Promise<void> {
+    await this.getPool().query(
+      `
+        INSERT INTO ar_spaces (id, created_at, updated_at, data)
+        VALUES ($1, $2, $3, $4::jsonb)
+        ON CONFLICT (id) DO UPDATE SET
+          updated_at = EXCLUDED.updated_at,
+          data = EXCLUDED.data
+      `,
+      [space.id, space.createdAt, space.updatedAt, JSON.stringify(space)],
+    );
+  }
+
+  async deleteSpace(spaceId: string): Promise<boolean> {
+    const { rowCount } = await this.getPool().query(
+      "DELETE FROM ar_spaces WHERE id = $1",
+      [spaceId],
+    );
+    return (rowCount ?? 0) > 0;
+  }
+
+  async listAgents(opts?: {
+    spaceId?: string;
+    status?: string;
+    query?: string;
+  }): Promise<AgentHarnessRecord[]> {
+    const clauses: string[] = [];
+    const params: unknown[] = [];
+    if (opts?.spaceId) {
+      params.push(opts.spaceId);
+      clauses.push(`space_id = $${params.length}`);
+    }
+    if (opts?.status) {
+      params.push(opts.status);
+      clauses.push(`status = $${params.length}`);
+    }
+    const where = clauses.length ? `WHERE ${clauses.join(" AND ")}` : "";
+    const { rows } = await this.getPool().query<{ data: AgentHarnessRecord }>(
+      `SELECT data FROM ar_agents ${where} ORDER BY updated_at DESC`,
+      params,
+    );
+    const q = opts?.query?.trim().toLowerCase();
+    return rows
+      .map((row: { data: AgentHarnessRecord }) => decryptAgentHarness(row.data, this.cipher))
+      .filter(
+        (item) =>
+          !q ||
+          item.name.toLowerCase().includes(q) ||
+          item.id.toLowerCase().includes(q) ||
+          item.description.toLowerCase().includes(q),
+      );
+  }
+
+  async getAgent(agentId: string): Promise<AgentHarnessRecord | undefined> {
+    const { rows } = await this.getPool().query<{ data: AgentHarnessRecord }>(
+      "SELECT data FROM ar_agents WHERE id = $1",
+      [agentId],
+    );
+    return rows[0]?.data ? decryptAgentHarness(rows[0].data, this.cipher) : undefined;
+  }
+
+  async getAgentByApiKeyHash(apiKeyHash: string): Promise<AgentHarnessRecord | undefined> {
+    const { rows } = await this.getPool().query<{ data: AgentHarnessRecord }>(
+      "SELECT data FROM ar_agents WHERE api_key_hash = $1",
+      [apiKeyHash],
+    );
+    return rows[0]?.data ? decryptAgentHarness(rows[0].data, this.cipher) : undefined;
+  }
+
+  async saveAgent(agent: AgentHarnessRecord): Promise<void> {
+    const encrypted = encryptAgentHarness(agent, this.cipher);
+    await this.getPool().query(
+      `
+        INSERT INTO ar_agents (id, space_id, status, api_key_hash, created_at, updated_at, data)
+        VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb)
+        ON CONFLICT (id) DO UPDATE SET
+          space_id = EXCLUDED.space_id,
+          status = EXCLUDED.status,
+          api_key_hash = EXCLUDED.api_key_hash,
+          updated_at = EXCLUDED.updated_at,
+          data = EXCLUDED.data
+      `,
+      [
+        agent.id,
+        agent.spaceId,
+        agent.status,
+        agent.apiKeyHash ?? null,
+        agent.createdAt,
+        agent.updatedAt,
+        JSON.stringify(encrypted),
+      ],
+    );
+  }
+
+  async deleteAgent(agentId: string): Promise<boolean> {
+    await this.getPool().query("DELETE FROM ar_agent_versions WHERE agent_id = $1", [
+      agentId,
+    ]);
+    const { rowCount } = await this.getPool().query(
+      "DELETE FROM ar_agents WHERE id = $1",
+      [agentId],
+    );
+    return (rowCount ?? 0) > 0;
+  }
+
+  async listAgentVersions(agentId: string): Promise<AgentVersionRecord[]> {
+    const { rows } = await this.getPool().query<{ data: AgentVersionRecord }>(
+      "SELECT data FROM ar_agent_versions WHERE agent_id = $1 ORDER BY created_at DESC",
+      [agentId],
+    );
+    return rows.map((row: { data: AgentVersionRecord }) =>
+      decryptAgentVersion(row.data, this.cipher),
+    );
+  }
+
+  async getAgentVersion(
+    agentId: string,
+    version: string,
+  ): Promise<AgentVersionRecord | undefined> {
+    const { rows } = await this.getPool().query<{ data: AgentVersionRecord }>(
+      "SELECT data FROM ar_agent_versions WHERE agent_id = $1 AND version = $2",
+      [agentId, version],
+    );
+    return rows[0]?.data ? decryptAgentVersion(rows[0].data, this.cipher) : undefined;
+  }
+
+  async saveAgentVersion(record: AgentVersionRecord): Promise<void> {
+    const encrypted = encryptAgentVersion(record, this.cipher);
+    await this.getPool().query(
+      `
+        INSERT INTO ar_agent_versions (id, agent_id, version, created_at, data)
+        VALUES ($1, $2, $3, $4, $5::jsonb)
+        ON CONFLICT (agent_id, version) DO UPDATE SET
+          data = EXCLUDED.data
+      `,
+      [
+        record.id,
+        record.agentId,
+        record.version,
+        record.createdAt,
+        JSON.stringify(encrypted),
+      ],
+    );
+  }
+
+  async deleteAgentVersions(agentId: string): Promise<void> {
+    await this.getPool().query("DELETE FROM ar_agent_versions WHERE agent_id = $1", [
+      agentId,
+    ]);
   }
 }

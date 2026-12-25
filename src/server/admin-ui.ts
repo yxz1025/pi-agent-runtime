@@ -1,772 +1,1499 @@
 /**
- * Self-contained, offline-ready Admin Console HTML served at GET / and GET /admin.
- * Designed with crisp architectural studio aesthetics, strict 3-step typography,
- * built-in one-key model presets, and a live SSE chat workbench.
+ * Self-contained, offline-ready AgentCore-style Admin Console HTML served at GET / and GET /admin.
+ * Supports multi-Space isolation, dynamic Agent Harness lifecycle, version rollback,
+ * dedicated Agent API keys, live SSE debug workbench, and unified Asset Registry (Models / Skills / MCPs).
  */
 export const ADMIN_UI_HTML = `<!doctype html>
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>pi-agent-runtime 控制台</title>
+  <title>AgentCore · pi-agent-runtime 控制台</title>
   <style>
     :root {
-      --bg: #f6f7f5;
+      --bg: #f7f8fa;
       --surface: #ffffff;
-      --surface-subtle: #efefe9;
-      --border: #dfe2dc;
-      --border-strong: #c9cec4;
-      --ink: #14171a;
-      --muted: #565e66;
-      --accent: #0f4c81;
-      --accent-hover: #0b3a63;
-      --accent-soft: #eaf1f8;
-      --ok: #0d7a5f;
-      --danger: #b42318;
+      --surface-muted: #f3f4f6;
+      --surface-mint: linear-gradient(135deg, #f2fbf6 0%, #f7fafc 100%);
+      --border: #e5e7eb;
+      --border-strong: #d1d5db;
+      --ink: #111827;
+      --ink-secondary: #4b5563;
+      --muted: #6b7280;
+      --primary: #111827;
+      --primary-hover: #1f2937;
+      --brand: #059669;
+      --brand-soft: #ecfdf5;
+      --accent: #2563eb;
+      --accent-soft: #eff6ff;
+      --ok: #059669;
+      --ok-soft: #ecfdf5;
+      --warn: #d97706;
+      --warn-soft: #fffbeb;
+      --danger: #dc2626;
       --danger-soft: #fef2f2;
-      --text-heading: 1.0625rem;
-      --text-body: 0.9375rem;
-      --text-sm: 0.8125rem;
-      --ease: cubic-bezier(0.22, 1, 0.36, 1);
+      --radius-sm: 6px;
+      --radius-md: 10px;
+      --radius-lg: 12px;
+      --shadow-sm: 0 1px 2px rgba(17, 24, 39, 0.04);
+      --shadow-md: 0 4px 16px rgba(17, 24, 39, 0.08);
       --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
       --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
     }
 
     * { box-sizing: border-box; }
-
+    html, body { height: 100%; margin: 0; }
     body {
-      margin: 0;
       background: var(--bg);
       color: var(--ink);
       font-family: var(--font-sans);
-      font-size: var(--text-body);
-      line-height: 1.55;
-      font-variant-numeric: tabular-nums;
-      -webkit-font-smoothing: antialiased;
-    }
-
-    /* Top bar: single compact line, strong brand wordmark */
-    header {
-      position: sticky;
-      top: 0;
-      z-index: 20;
-      background: rgba(255, 255, 255, 0.94);
-      backdrop-filter: blur(8px);
-      border-bottom: 1px solid var(--border);
-    }
-
-    .header-inner {
-      max-width: 1200px;
-      margin: 0 auto;
-      padding: 0 24px;
-      height: 60px;
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 20px;
-    }
-
-    .brand-group {
-      display: flex;
-      align-items: center;
-      gap: 28px;
-      min-width: 0;
-    }
-
-    .wordmark {
-      font-size: 1.125rem;
-      font-weight: 700;
-      letter-spacing: -0.025em;
-      color: var(--ink);
-      white-space: nowrap;
-    }
-
-    nav.tabs {
-      display: flex;
-      align-items: stretch;
-      gap: 4px;
-      height: 60px;
-    }
-
-    .tab {
-      position: relative;
-      background: transparent;
-      border: none;
-      color: var(--muted);
-      font-family: inherit;
-      font-size: var(--text-body);
-      font-weight: 500;
-      padding: 0 14px;
-      cursor: pointer;
-      white-space: nowrap;
-      transition: color 160ms var(--ease);
-    }
-
-    .tab:hover { color: var(--ink); }
-
-    .tab.active {
-      color: var(--accent);
-      font-weight: 600;
-    }
-
-    .tab.active::after {
-      content: "";
-      position: absolute;
-      left: 12px;
-      right: 12px;
-      bottom: 0;
-      height: 2px;
-      background: var(--accent);
-    }
-
-    .header-right {
-      display: flex;
-      align-items: center;
-      gap: 12px;
-    }
-
-    .runtime-meta {
-      font-size: var(--text-sm);
-      color: var(--muted);
-      white-space: nowrap;
-    }
-
-    .key-form {
-      display: flex;
-      align-items: center;
-      gap: 6px;
-    }
-
-    /* Controls */
-    input, select, textarea {
-      background: var(--surface);
-      color: var(--ink);
-      border: 1px solid var(--border-strong);
-      border-radius: 6px;
-      padding: 8px 11px;
-      font-size: var(--text-sm);
-      font-family: inherit;
-      transition: border-color 160ms var(--ease), box-shadow 160ms var(--ease);
-    }
-
-    input:focus, select:focus, textarea:focus {
-      outline: none;
-      border-color: var(--accent);
-      box-shadow: 0 0 0 3px var(--accent-soft);
-    }
-
-    textarea {
-      width: 100%;
-      resize: vertical;
-      font-family: var(--font-mono);
+      font-size: 14px;
       line-height: 1.5;
-    }
-
-    button {
-      font-family: inherit;
-      font-size: var(--text-sm);
-      font-weight: 600;
-      border-radius: 6px;
-      padding: 8px 14px;
-      cursor: pointer;
-      border: 1px solid transparent;
-      transition: background-color 160ms var(--ease), border-color 160ms var(--ease), color 160ms var(--ease);
-    }
-
-    button.primary {
-      background: var(--accent);
-      color: #ffffff;
-    }
-
-    button.primary:hover { background: var(--accent-hover); }
-    button.primary:disabled { opacity: 0.5; cursor: not-allowed; }
-
-    button.secondary {
-      background: var(--surface);
-      color: var(--ink);
-      border-color: var(--border-strong);
-    }
-
-    button.secondary:hover {
-      border-color: var(--accent);
-      color: var(--accent);
-    }
-
-    button.ghost {
-      background: transparent;
-      color: var(--muted);
-      padding: 6px 10px;
-    }
-
-    button.ghost:hover { color: var(--ink); background: var(--surface-subtle); }
-
-    button.danger {
-      background: transparent;
-      color: var(--danger);
-      border-color: rgba(180, 35, 24, 0.35);
-    }
-
-    button.danger:hover { background: var(--danger-soft); }
-
-    /* Main workspace */
-    main {
-      max-width: 1200px;
-      margin: 0 auto;
-      padding: 24px 24px 56px;
-    }
-
-    .sheet {
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 10px;
-    }
-
-    .section-block {
-      padding: 24px;
-      border-bottom: 1px solid var(--border);
-    }
-
-    .section-block:last-child { border-bottom: none; }
-
-    h1, h2 {
-      margin: 0 0 6px;
-      font-size: var(--text-heading);
-      font-weight: 650;
-      letter-spacing: -0.015em;
-      color: var(--ink);
-    }
-
-    .section-desc {
-      margin: 0 0 18px;
-      font-size: var(--text-sm);
-      color: var(--muted);
-    }
-
-    .grid-2 {
-      display: grid;
-      grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
-      gap: 14px;
-    }
-
-    .field {
+      -webkit-font-smoothing: antialiased;
       display: flex;
       flex-direction: column;
-      gap: 6px;
-    }
-
-    .field label {
-      font-size: var(--text-sm);
-      font-weight: 500;
-      color: var(--ink);
-    }
-
-    .actions {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-      flex-wrap: wrap;
-      margin-top: 14px;
-    }
-
-    /* Model preset rows: flat hairline rows, zero nested card cages */
-    .preset-list {
-      border-top: 1px solid var(--border);
-    }
-
-    .preset-row {
-      display: grid;
-      grid-template-columns: minmax(180px, 1.1fr) minmax(170px, 1fr) minmax(210px, 1.3fr) auto;
-      align-items: center;
-      gap: 12px;
-      padding: 14px 0;
-      border-bottom: 1px solid var(--border);
-    }
-
-    .preset-info strong {
-      display: block;
-      font-size: var(--text-body);
-      font-weight: 600;
-      color: var(--ink);
-    }
-
-    .preset-sub {
-      font-size: var(--text-sm);
-      color: var(--muted);
-    }
-
-    .state-ok { color: var(--ok); font-weight: 600; }
-    .state-accent { color: var(--accent); font-weight: 600; }
-    .state-err { color: var(--danger); font-weight: 600; }
-    .muted { color: var(--muted); font-size: var(--text-sm); }
-
-    .preset-actions {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      justify-content: flex-end;
-    }
-
-    /* Flat list rows for MCP & Skills */
-    .flat-row {
-      display: flex;
-      justify-content: space-between;
-      align-items: flex-start;
-      gap: 16px;
-      padding: 14px 0;
-      border-bottom: 1px solid var(--border);
-    }
-
-    .flat-row:last-child { border-bottom: none; }
-
-    .flat-row strong {
-      font-size: var(--text-body);
-      font-weight: 600;
-    }
-
-    details.advanced-panel summary {
-      cursor: pointer;
-      font-size: var(--text-body);
-      font-weight: 600;
-      color: var(--ink);
-      list-style: none;
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-    }
-
-    details.advanced-panel summary::-webkit-details-marker { display: none; }
-
-    /* Chat Workbench */
-    .workbench {
-      display: grid;
-      grid-template-columns: 280px 1fr;
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 10px;
-      min-height: 620px;
       overflow: hidden;
     }
 
-    .workbench-rail {
-      background: var(--surface-subtle);
-      border-right: 1px solid var(--border);
-      padding: 20px;
-      display: flex;
-      flex-direction: column;
-      gap: 16px;
-    }
+    .hidden { display: none !important; }
+    .muted { color: var(--muted); font-size: 12.5px; }
+    .mono { font-family: var(--font-mono); }
 
-    .workbench-main {
-      display: flex;
-      flex-direction: column;
-      min-width: 0;
-      height: 620px;
-    }
-
-    .workbench-bar {
-      padding: 14px 20px;
+    /* Top Header */
+    .topbar {
+      height: 52px;
+      background: var(--surface);
       border-bottom: 1px solid var(--border);
       display: flex;
       align-items: center;
       justify-content: space-between;
-      gap: 12px;
-      flex-wrap: wrap;
+      padding: 0 20px;
+      flex-shrink: 0;
+      z-index: 30;
     }
-
-    .chat-stream {
-      flex: 1;
-      overflow-y: auto;
-      padding: 20px;
-      display: flex;
-      flex-direction: column;
-      gap: 14px;
-    }
-
-    .msg {
-      max-width: 78ch;
-      font-size: var(--text-body);
-      white-space: pre-wrap;
-      word-break: break-word;
-    }
-
-    .msg.user {
-      align-self: flex-end;
-      background: var(--accent);
-      color: #ffffff;
-      padding: 10px 14px;
-      border-radius: 10px 10px 2px 10px;
-    }
-
-    .msg.assistant {
-      align-self: flex-start;
-      background: var(--bg);
-      color: var(--ink);
-      border: 1px solid var(--border);
-      padding: 12px 15px;
-      border-radius: 10px 10px 10px 2px;
-    }
-
-    .msg.system {
-      align-self: flex-start;
-      font-size: var(--text-sm);
-      color: var(--muted);
-      padding: 6px 0;
-      border-left: 2px solid var(--border-strong);
-      padding-left: 10px;
-    }
-
-    .msg.error {
-      align-self: flex-start;
-      font-size: var(--text-sm);
-      color: var(--danger);
-      background: var(--danger-soft);
-      border: 1px solid rgba(180, 35, 24, 0.25);
-      padding: 10px 14px;
-      border-radius: 8px;
-    }
-
-    .composer {
-      border-top: 1px solid var(--border);
-      padding: 14px 20px;
-      background: var(--surface);
-      display: flex;
-      gap: 10px;
-      align-items: flex-end;
-    }
-
-    .composer textarea {
-      flex: 1;
-      min-height: 44px;
-      max-height: 140px;
-      font-family: var(--font-sans);
-      font-size: var(--text-body);
-    }
-
-    .check-list {
-      display: flex;
-      flex-direction: column;
-      gap: 7px;
-      max-height: 132px;
-      overflow-y: auto;
-    }
-
-    .check-item {
+    .brand {
       display: flex;
       align-items: center;
-      gap: 8px;
-      font-size: var(--text-sm);
+      gap: 10px;
+      font-weight: 700;
+      font-size: 16px;
+      letter-spacing: -0.02em;
+    }
+    .brand-logo {
+      width: 26px;
+      height: 26px;
+      border-radius: 7px;
+      background: linear-gradient(135deg, #10b981, #059669);
+      color: #fff;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-weight: 800;
+      font-size: 13px;
+    }
+    .brand-sub {
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--muted);
+      padding: 2px 8px;
+      background: var(--surface-muted);
+      border-radius: 999px;
+    }
+    .topbar-right {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    .health-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12px;
+      color: var(--ink-secondary);
+      background: var(--surface-muted);
+      padding: 4px 10px;
+      border-radius: 999px;
+    }
+    .dot-ok {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--ok);
+      display: inline-block;
+    }
+    .key-bar {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .key-bar input {
+      width: 170px;
+      height: 30px;
+      padding: 0 10px;
+      font-size: 12px;
+    }
+
+    /* Main Shell */
+    .app-shell {
+      display: flex;
+      flex: 1;
+      min-height: 0;
+      overflow: hidden;
+    }
+
+    /* Primary Sidebar */
+    .sidebar {
+      width: 224px;
+      background: var(--surface);
+      border-right: 1px solid var(--border);
+      display: flex;
+      flex-direction: column;
+      padding: 14px 12px;
+      flex-shrink: 0;
+      overflow-y: auto;
+    }
+    .space-box {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      margin-bottom: 16px;
+    }
+    .space-select-wrap {
+      flex: 1;
+      position: relative;
+      display: flex;
+      align-items: center;
+    }
+    .space-dot {
+      position: absolute;
+      left: 10px;
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--ok);
+      pointer-events: none;
+    }
+    .space-select-wrap select {
+      width: 100%;
+      height: 34px;
+      padding: 0 26px 0 24px;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      background: var(--surface);
+      font-size: 13px;
+      font-weight: 500;
       color: var(--ink);
       cursor: pointer;
     }
+    .space-add-btn {
+      width: 34px;
+      height: 34px;
+      padding: 0;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      background: var(--surface);
+      color: var(--ink-secondary);
+      cursor: pointer;
+      font-size: 16px;
+    }
+    .space-add-btn:hover { background: var(--surface-muted); color: var(--ink); }
 
-    .hidden { display: none !important; }
-
-    code {
-      font-family: var(--font-mono);
-      font-size: var(--text-sm);
-      background: var(--surface-subtle);
-      padding: 1px 5px;
-      border-radius: 4px;
+    .nav-group-label {
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--muted);
+      letter-spacing: 0.04em;
+      padding: 12px 10px 6px;
+      text-transform: uppercase;
+    }
+    .nav-item {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      width: 100%;
+      padding: 8px 10px;
+      border: none;
+      border-radius: var(--radius-sm);
+      background: transparent;
+      color: var(--ink-secondary);
+      font-size: 13.5px;
+      font-weight: 500;
+      cursor: pointer;
+      text-align: left;
+      transition: background 120ms ease, color 120ms ease;
+    }
+    .nav-item:hover { background: var(--surface-muted); color: var(--ink); }
+    .nav-item.active {
+      background: #f0f2f5;
+      color: var(--ink);
+      font-weight: 600;
+    }
+    .nav-icon {
+      width: 16px;
+      text-align: center;
+      font-size: 14px;
+      opacity: 0.8;
     }
 
+    /* Main Content Workspace */
+    .workspace {
+      flex: 1;
+      min-width: 0;
+      overflow-y: auto;
+      padding: 24px 28px;
+    }
+    .workspace.no-pad {
+      padding: 0;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+
+    .page-title {
+      font-size: 20px;
+      font-weight: 700;
+      margin: 0 0 18px;
+      letter-spacing: -0.02em;
+    }
+
+    /* Buttons & Inputs */
+    button {
+      font-family: inherit;
+      font-size: 13px;
+      font-weight: 500;
+      border-radius: var(--radius-sm);
+      padding: 7px 14px;
+      cursor: pointer;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--ink);
+      transition: all 120ms ease;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+    button:hover:not(:disabled) { background: var(--surface-muted); }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    button.primary {
+      background: var(--primary);
+      border-color: var(--primary);
+      color: #fff;
+    }
+    button.primary:hover:not(:disabled) { background: var(--primary-hover); }
+    button.danger {
+      color: var(--danger);
+      border-color: #fecaca;
+      background: #fff;
+    }
+    button.danger:hover:not(:disabled) { background: var(--danger-soft); }
+    button.sm { padding: 4px 10px; font-size: 12px; }
+
+    input, select, textarea {
+      font-family: inherit;
+      font-size: 13px;
+      color: var(--ink);
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 7px 10px;
+      outline: none;
+      transition: border-color 120ms ease;
+    }
+    input:focus, select:focus, textarea:focus {
+      border-color: var(--ink);
+    }
+    textarea { resize: vertical; line-height: 1.5; }
+
+    /* KPI Row */
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 16px;
+      margin-bottom: 18px;
+    }
+    .kpi-grid-4 {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 14px;
+      margin-bottom: 18px;
+    }
+    .kpi-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-md);
+      padding: 16px 20px;
+      box-shadow: var(--shadow-sm);
+    }
+    .kpi-label {
+      font-size: 12.5px;
+      color: var(--muted);
+      margin-bottom: 8px;
+    }
+    .kpi-value {
+      font-size: 24px;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+    }
+
+    /* Toolbar */
+    .toolbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 18px;
+      flex-wrap: wrap;
+    }
+    .toolbar-left, .toolbar-right {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .search-input { width: 280px; }
+
+    /* Status Badges */
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 500;
+    }
+    .badge-healthy { color: var(--ok); background: var(--ok-soft); }
+    .badge-error { color: var(--danger); background: var(--danger-soft); }
+    .badge-stopped { color: var(--muted); background: var(--surface-muted); }
+    .badge-tag {
+      color: var(--ink-secondary);
+      background: var(--surface-muted);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 2px 8px;
+      font-size: 12px;
+    }
+
+    /* Agent Cards Grid */
+    .agent-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(360px, 1fr));
+      gap: 16px;
+    }
+    .agent-card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      padding: 18px;
+      box-shadow: var(--shadow-sm);
+      cursor: pointer;
+      transition: border-color 140ms ease, box-shadow 140ms ease, transform 140ms ease;
+    }
+    .agent-card:hover {
+      border-color: var(--border-strong);
+      box-shadow: var(--shadow-md);
+      transform: translateY(-1px);
+    }
+    .agent-card-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      margin-bottom: 6px;
+    }
+    .agent-card-name {
+      font-size: 15px;
+      font-weight: 700;
+      color: var(--ink);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .agent-card-meta {
+      font-size: 12px;
+      color: var(--muted);
+      margin-bottom: 12px;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      align-items: center;
+    }
+    .agent-spec-box {
+      background: var(--surface-mint);
+      border: 1px solid #e6f4ec;
+      border-radius: var(--radius-md);
+      padding: 12px 14px;
+      margin-bottom: 12px;
+    }
+    .agent-spec-row {
+      display: grid;
+      grid-template-columns: 1fr 1.4fr;
+      gap: 10px;
+      padding-bottom: 10px;
+      margin-bottom: 10px;
+      border-bottom: 1px solid rgba(16, 185, 129, 0.12);
+    }
+    .spec-k { font-size: 11.5px; color: var(--muted); margin-bottom: 2px; }
+    .spec-v { font-size: 13px; font-weight: 600; color: var(--ink); }
+    .agent-pills {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .model-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      background: #fff;
+      border: 1px solid #e5e7eb;
+      border-radius: 6px;
+      padding: 2px 8px;
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--ink);
+    }
+    .agent-card-desc {
+      font-size: 12.5px;
+      color: var(--muted);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    /* Tables */
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      padding: 20px;
+      box-shadow: var(--shadow-sm);
+      margin-bottom: 16px;
+    }
+    .card h3 {
+      margin: 0 0 14px;
+      font-size: 15px;
+      font-weight: 600;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13px;
+    }
+    th {
+      text-align: left;
+      font-weight: 600;
+      color: var(--muted);
+      font-size: 12px;
+      padding: 10px 12px;
+      border-bottom: 1px solid var(--border);
+      background: #fafafa;
+    }
+    td {
+      padding: 11px 12px;
+      border-bottom: 1px solid var(--border);
+      vertical-align: middle;
+    }
+    tr:last-child td { border-bottom: none; }
+
+    /* Agent Detail Layout */
+    .detail-header {
+      background: var(--surface);
+      border-bottom: 1px solid var(--border);
+      padding: 12px 24px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-shrink: 0;
+    }
+    .detail-header-left {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .detail-back {
+      border: none;
+      background: transparent;
+      padding: 4px 8px;
+      font-size: 16px;
+    }
+    .detail-title { font-size: 16px; font-weight: 700; }
+    .detail-body {
+      display: flex;
+      flex: 1;
+      min-height: 0;
+      overflow: hidden;
+    }
+    .detail-nav {
+      width: 196px;
+      background: var(--surface);
+      border-right: 1px solid var(--border);
+      padding: 16px 10px;
+      flex-shrink: 0;
+      overflow-y: auto;
+    }
+    .detail-nav-title {
+      font-size: 12px;
+      color: var(--muted);
+      padding: 0 10px 8px;
+      font-weight: 600;
+    }
+    .detail-content {
+      flex: 1;
+      min-width: 0;
+      overflow-y: auto;
+      padding: 22px 28px;
+      background: var(--bg);
+    }
+
+    /* Overview Info Grid */
+    .info-grid {
+      display: grid;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 16px 28px;
+    }
+    .info-item-label { font-size: 12px; color: var(--muted); margin-bottom: 3px; }
+    .info-item-value { font-size: 13.5px; font-weight: 500; color: var(--ink); word-break: break-all; }
+
+    /* Chat Debug Panel */
+    .chat-wrap {
+      display: flex;
+      flex-direction: column;
+      height: calc(100vh - 165px);
+      min-height: 460px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      overflow: hidden;
+    }
+    .chat-bar {
+      padding: 10px 16px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      background: #fafafa;
+      flex-wrap: wrap;
+    }
+    .chat-messages {
+      flex: 1;
+      overflow-y: auto;
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .msg {
+      max-width: 82%;
+      padding: 10px 14px;
+      border-radius: 10px;
+      font-size: 13.5px;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+    .msg.user {
+      align-self: flex-end;
+      background: var(--primary);
+      color: #fff;
+    }
+    .msg.assistant {
+      align-self: flex-start;
+      background: #f3f4f6;
+      color: var(--ink);
+    }
+    .msg.system {
+      align-self: center;
+      background: var(--accent-soft);
+      color: #1e40af;
+      font-size: 12px;
+      padding: 6px 12px;
+    }
+    .msg.error {
+      align-self: flex-start;
+      background: var(--danger-soft);
+      color: var(--danger);
+      border: 1px solid #fecaca;
+    }
+    .chat-composer {
+      border-top: 1px solid var(--border);
+      padding: 12px 16px;
+      display: flex;
+      gap: 10px;
+      align-items: flex-end;
+      background: var(--surface);
+    }
+    .chat-composer textarea {
+      flex: 1;
+      min-height: 42px;
+      max-height: 140px;
+    }
+
+    /* Forms & Modals */
+    .grid-2 { display: grid; grid-template-columns: repeat(2, 1fr); gap: 14px; }
+    .grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+    .field { display: flex; flex-direction: column; gap: 5px; }
+    .field label { font-size: 12.5px; font-weight: 500; color: var(--ink-secondary); }
+    .check-list {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      padding: 10px;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      background: #fafafa;
+      min-height: 42px;
+    }
+    .check-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 12.5px;
+      background: #fff;
+      border: 1px solid var(--border);
+      padding: 4px 10px;
+      border-radius: 6px;
+      cursor: pointer;
+    }
+    .env-row {
+      display: grid;
+      grid-template-columns: 1fr 1.4fr auto;
+      gap: 8px;
+      margin-bottom: 8px;
+    }
+    /* Searchable Model Combobox */
+    .combo-wrap {
+      position: relative;
+      display: flex;
+      align-items: center;
+    }
+    .combo-wrap input {
+      width: 100%;
+      padding-right: 30px;
+    }
+    .combo-toggle {
+      position: absolute;
+      right: 4px;
+      top: 50%;
+      transform: translateY(-50%);
+      border: none;
+      background: transparent;
+      color: var(--muted);
+      padding: 3px 6px;
+      font-size: 11px;
+      cursor: pointer;
+    }
+    .combo-toggle:hover { background: var(--surface-muted); color: var(--ink); }
+    .combo-menu {
+      position: absolute;
+      left: 0;
+      right: 0;
+      top: calc(100% + 4px);
+      background: var(--surface);
+      border: 1px solid var(--border-strong);
+      border-radius: var(--radius-sm);
+      box-shadow: var(--shadow-md);
+      max-height: 240px;
+      overflow-y: auto;
+      z-index: 80;
+    }
+    .combo-item {
+      padding: 7px 10px;
+      font-size: 12.5px;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .combo-item:hover, .combo-item.selected {
+      background: var(--accent-soft);
+      color: var(--ink);
+    }
+    .combo-item.selected { font-weight: 600; }
+    .combo-empty {
+      padding: 10px;
+      font-size: 12px;
+      color: var(--muted);
+      text-align: center;
+    }
+    .code-block {
+      background: #111827;
+      color: #e5e7eb;
+      padding: 14px 16px;
+      border-radius: var(--radius-md);
+      font-family: var(--font-mono);
+      font-size: 12.5px;
+      overflow-x: auto;
+      white-space: pre;
+      margin: 8px 0 0;
+    }
+
+    /* Modal Backdrop */
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(17, 24, 39, 0.45);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      z-index: 60;
+      padding: 20px;
+    }
+    .modal {
+      background: var(--surface);
+      border-radius: var(--radius-lg);
+      width: 100%;
+      max-width: 760px;
+      max-height: 90vh;
+      display: flex;
+      flex-direction: column;
+      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.2);
+      overflow: hidden;
+    }
+    .modal.modal-sm { max-width: 460px; }
+    .modal-head {
+      padding: 16px 20px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+    .modal-head h3 { margin: 0; font-size: 16px; font-weight: 700; }
+    .modal-body {
+      padding: 20px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 16px;
+    }
+    .modal-foot {
+      padding: 14px 20px;
+      border-top: 1px solid var(--border);
+      display: flex;
+      justify-content: flex-end;
+      gap: 10px;
+      background: #fafafa;
+    }
+
+    /* Asset rows */
+    .preset-row {
+      display: grid;
+      grid-template-columns: 1.2fr 1fr 1.2fr auto;
+      gap: 10px;
+      align-items: center;
+      padding: 12px 0;
+      border-bottom: 1px solid var(--border);
+    }
+    .preset-row:last-child { border-bottom: none; }
+    .flat-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 12px 0;
+      border-bottom: 1px solid var(--border);
+    }
+    .flat-row:last-child { border-bottom: none; }
+
+    /* Toast */
     #toast {
       position: fixed;
       right: 24px;
       bottom: 24px;
+      background: #111827;
+      color: #fff;
       padding: 10px 16px;
       border-radius: 8px;
-      background: var(--ink);
-      color: #ffffff;
-      font-size: var(--text-sm);
-      font-weight: 500;
-      box-shadow: 0 10px 28px rgba(20, 23, 26, 0.22);
+      font-size: 13px;
+      box-shadow: var(--shadow-md);
       display: none;
-      z-index: 40;
+      z-index: 90;
     }
-
     #toast.error { background: var(--danger); }
 
-    @media (max-width: 900px) {
-      .header-inner { height: auto; padding: 12px 16px; flex-wrap: wrap; }
-      nav.tabs { height: 42px; overflow-x: auto; }
-      .preset-row { grid-template-columns: 1fr; gap: 8px; }
-      .preset-actions { justify-content: flex-start; }
-      .workbench { grid-template-columns: 1fr; }
-      .workbench-rail { border-right: none; border-bottom: 1px solid var(--border); }
-      .workbench-main { height: 520px; }
+    /* Empty state */
+    .empty-state {
+      text-align: center;
+      padding: 56px 20px;
+      background: var(--surface);
+      border: 1px dashed var(--border-strong);
+      border-radius: var(--radius-lg);
     }
-
-    @media (prefers-reduced-motion: reduce) {
-      *, *::before, *::after { transition-duration: 0.01ms !important; }
-    }
+    .empty-state h4 { margin: 0 0 6px; font-size: 15px; }
+    .empty-state p { margin: 0 0 16px; color: var(--muted); font-size: 13px; }
   </style>
 </head>
 <body>
-  <header>
-    <div class="header-inner">
-      <div class="brand-group">
-        <span class="wordmark">pi-agent-runtime</span>
-        <nav class="tabs" aria-label="主导航">
-          <button class="tab active" data-tab="chat" onclick="switchTab('chat')">在线调试</button>
-          <button class="tab" data-tab="models" onclick="switchTab('models')">模型配置</button>
-          <button class="tab" data-tab="mcps" onclick="switchTab('mcps')">MCP 配置</button>
-          <button class="tab" data-tab="skills" onclick="switchTab('skills')">技能配置</button>
-        </nav>
+  <!-- Top Bar -->
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-logo">A</span>
+      <span>AgentCore</span>
+      <span class="brand-sub">pi-agent-runtime</span>
+    </div>
+    <div class="topbar-right">
+      <div class="health-pill">
+        <span class="dot-ok"></span>
+        <span id="healthText">连接中...</span>
       </div>
-      <div class="header-right">
-        <span id="healthText" class="runtime-meta">连接中...</span>
-        <div class="key-form">
-          <input id="apiKeyInput" type="password" placeholder="RUNTIME_API_KEY" style="width:170px" />
-          <button class="secondary" onclick="saveApiKey()">应用</button>
-        </div>
+      <div class="key-bar">
+        <input id="apiKeyInput" type="password" placeholder="RUNTIME_API_KEY (可选)" />
+        <button class="sm" onclick="saveApiKey()">应用</button>
       </div>
     </div>
   </header>
 
-  <main>
-    <!-- 1. Chat Playground -->
-    <section id="tab-chat">
-      <div class="workbench">
-        <aside class="workbench-rail">
-          <div>
-            <h2>会话参数</h2>
-            <p class="muted" id="activeModelSummary" style="margin:4px 0 0">默认模型加载中...</p>
-          </div>
+  <!-- Main Shell -->
+  <div class="app-shell">
+    <!-- Primary Sidebar -->
+    <aside class="sidebar">
+      <div class="space-box">
+        <div class="space-select-wrap">
+          <span class="space-dot"></span>
+          <select id="spaceSelect" onchange="onSpaceChange(this.value)"></select>
+        </div>
+        <button class="space-add-btn" title="新建工作空间" onclick="openSpaceModal()">+</button>
+      </div>
 
-          <div class="field">
-            <label for="chatSessionId">会话 ID</label>
-            <input id="chatSessionId" readonly placeholder="首条消息自动创建" />
-          </div>
+      <div class="nav-group-label">AGENT 构建</div>
+      <button class="nav-item active" data-view="agents" onclick="navigate('agents')">
+        <span class="nav-icon">🤖</span> Agent
+      </button>
+      <button class="nav-item" data-view="sessions" onclick="navigate('sessions')">
+        <span class="nav-icon">💬</span> 会话
+      </button>
 
-          <div class="field">
-            <label for="chatProviderSelect">临时切换模型（可选）</label>
-            <select id="chatProviderSelect" onchange="syncChatModelPlaceholder()">
-              <option value="">跟随默认模型</option>
+      <div class="nav-group-label">资产管理</div>
+      <button class="nav-item" data-view="models" onclick="navigate('models')">
+        <span class="nav-icon">🧠</span> 模型连接
+      </button>
+      <button class="nav-item" data-view="skills" onclick="navigate('skills')">
+        <span class="nav-icon">🧩</span> Skill 管理
+      </button>
+      <button class="nav-item" data-view="mcps" onclick="navigate('mcps')">
+        <span class="nav-icon">🔌</span> 工具管理 (MCP)
+      </button>
+    </aside>
+
+    <!-- Main Workspace -->
+    <main id="workspace" class="workspace">
+      <!-- 1. Agent List View -->
+      <section id="view-agents">
+        <h1 class="page-title">Agent</h1>
+
+        <div class="kpi-grid">
+          <div class="kpi-card">
+            <div class="kpi-label">Agent 总数</div>
+            <div class="kpi-value" id="kpiTotal">0</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">正常 Agent</div>
+            <div class="kpi-value" id="kpiHealthy">0</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">异常 Agent</div>
+            <div class="kpi-value" id="kpiError">0</div>
+          </div>
+        </div>
+
+        <div class="toolbar">
+          <div class="toolbar-left">
+            <input id="agentSearchInput" class="search-input" placeholder="🔍 搜索 Agent 名称 / ID / 描述" oninput="loadAgents()" />
+            <select id="agentStatusFilter" onchange="loadAgents()">
+              <option value="">全部状态</option>
+              <option value="healthy">正常</option>
+              <option value="error">异常</option>
+              <option value="stopped">已停用</option>
             </select>
-            <input id="chatModelInput" placeholder="模型 ID（留空使用该厂商默认）" />
+            <button onclick="loadAgents()" title="刷新">↻ 刷新</button>
           </div>
-
-          <div class="field">
-            <label>挂载技能 (Skills)</label>
-            <div id="chatSkillsChecks" class="check-list muted">加载中...</div>
-          </div>
-
-          <div class="field">
-            <label>挂载工具 (MCP)</label>
-            <div id="chatMcpsChecks" class="check-list muted">加载中...</div>
-          </div>
-
-          <div class="field">
-            <label>上下文水位</label>
-            <div id="chatContextInfo" class="muted">尚未建立会话</div>
-            <div class="actions" style="margin-top:6px">
-              <button class="secondary" onclick="resetChatSession()">新建会话</button>
-              <button class="secondary" onclick="compactChatSession()">压缩上下文</button>
-            </div>
-          </div>
-        </aside>
-
-        <div class="workbench-main">
-          <div class="workbench-bar">
-            <div>
-              <strong style="font-size:var(--text-body)">实时对话验证</strong>
-              <span id="chatRunStatus" class="muted" style="margin-left:10px">空闲</span>
-            </div>
-            <div class="actions" style="margin-top:0">
-              <button class="ghost" onclick="inspectChatContext()">刷新水位</button>
-              <button id="chatCancelBtn" class="danger hidden" onclick="cancelActiveRun()">停止生成</button>
-            </div>
-          </div>
-
-          <div id="chatMessages" class="chat-stream">
-            <div class="msg system">选择已配置密钥的模型，直接发送消息验证流式回复、MCP 工具调用、人工审批与上下文压缩。</div>
-          </div>
-
-          <div class="composer">
-            <textarea id="chatPrompt" rows="2" placeholder="输入测试消息，按 Cmd/Ctrl + Enter 发送" onkeydown="handleChatKeydown(event)"></textarea>
-            <button id="chatSendBtn" class="primary" onclick="sendChatMessage()">发送</button>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <!-- 2. Models Configuration -->
-    <section id="tab-models" class="hidden">
-      <div class="sheet">
-        <div class="section-block">
-          <h2>常用模型快速配置</h2>
-          <p class="section-desc">内置主流厂商地址与上下文窗口参数，填入 API Key 即可使用。当前默认：<strong id="currentDefaultLabel">加载中...</strong></p>
-          <div id="presetsContainer" class="preset-list">
-            <div class="muted" style="padding:14px 0">加载内置模型列表...</div>
+          <div class="toolbar-right">
+            <button id="viewModeCardBtn" onclick="setAgentViewMode('card')">⊞ 卡片</button>
+            <button id="viewModeTableBtn" onclick="setAgentViewMode('table')">☰ 列表</button>
+            <button class="primary" onclick="openAgentModal()">+ 创建 Agent</button>
           </div>
         </div>
 
-        <div class="section-block">
-          <details class="advanced-panel">
-            <summary>
-              <span>自定义 OpenAI 兼容网关（私有 vLLM / OneAPI / LiteLLM）</span>
-              <span class="muted">展开配置</span>
-            </summary>
-            <div style="margin-top:16px">
-              <div class="grid-2">
-                <div class="field">
-                  <label for="provKey">Provider 标识</label>
-                  <input id="provKey" placeholder="openai-compatible" />
+        <div id="agentsContainer"></div>
+      </section>
+
+      <!-- 2. Agent Detail View -->
+      <section id="view-agent-detail" class="hidden" style="height:100%;display:flex;flex-direction:column;">
+        <div class="detail-header">
+          <div class="detail-header-left">
+            <button class="detail-back" onclick="navigate('agents')" title="返回 Agent 列表">←</button>
+            <span class="detail-title" id="detailAgentName">-</span>
+            <span id="detailAgentStatusBadge"></span>
+            <select id="detailVersionSelect" onchange="onDetailVersionSwitch(this.value)" style="height:30px;font-size:12.5px;"></select>
+            <span class="badge-tag">托管 Harness 创建</span>
+          </div>
+          <div style="display:flex;gap:8px;">
+            <button class="primary" onclick="openAgentModal(currentAgent)">编辑配置</button>
+            <button class="danger" onclick="deleteCurrentAgent()">删除</button>
+          </div>
+        </div>
+
+        <div class="detail-body">
+          <nav class="detail-nav">
+            <div class="detail-nav-title">Agent</div>
+            <button class="nav-item active" data-dtab="overview" onclick="switchDetailTab('overview')">概览与配置</button>
+            <button class="nav-item" data-dtab="debug" onclick="switchDetailTab('debug')">调试</button>
+            <button class="nav-item" data-dtab="prompt" onclick="switchDetailTab('prompt')">系统提示词</button>
+            <button class="nav-item" data-dtab="versions" onclick="switchDetailTab('versions')">Endpoint 与版本</button>
+            <button class="nav-item" data-dtab="sessions" onclick="switchDetailTab('sessions')">实例与 Session</button>
+            <button class="nav-item" data-dtab="api" onclick="switchDetailTab('api')">API 访问</button>
+            <button class="nav-item" data-dtab="channels" onclick="switchDetailTab('channels')">外部渠道配置</button>
+            <button class="nav-item" data-dtab="observability" onclick="switchDetailTab('observability')">可观测</button>
+          </nav>
+
+          <div class="detail-content">
+            <!-- Subtab 1: Overview -->
+            <div id="dtab-overview">
+              <div class="card">
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;">
+                  <h3 style="margin:0;">基本信息</h3>
+                  <button class="sm" onclick="refreshCurrentAgent()">↻ 刷新</button>
                 </div>
-                <div class="field">
-                  <label for="provModel">模型 ID</label>
-                  <input id="provModel" placeholder="qwen2.5-72b-instruct" />
-                </div>
-                <div class="field">
-                  <label for="provBaseUrl">Base URL</label>
-                  <input id="provBaseUrl" placeholder="https://gateway.internal/v1" />
-                </div>
-                <div class="field">
-                  <label for="provApiKey">API Key（留空保持已存密钥）</label>
-                  <input id="provApiKey" type="password" placeholder="sk-..." />
-                </div>
-                <div class="field">
-                  <label for="provCtx">Context Window</label>
-                  <input id="provCtx" type="number" placeholder="128000" />
-                </div>
-                <div class="field">
-                  <label for="provMaxOut">Max Output Tokens</label>
-                  <input id="provMaxOut" type="number" placeholder="8192" />
+                <div class="info-grid" id="detailBasicInfo"></div>
+              </div>
+
+              <div class="card">
+                <h3>已绑定资产（Skill &amp; MCP）</h3>
+                <div class="grid-2">
+                  <div>
+                    <div class="info-item-label">Skill 技能</div>
+                    <div id="detailBoundSkills" style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px;"></div>
+                  </div>
+                  <div>
+                    <div class="info-item-label">MCP 工具服务</div>
+                    <div id="detailBoundMcps" style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px;"></div>
+                  </div>
                 </div>
               </div>
-              <div class="actions">
-                <button class="primary" onclick="saveCustomProvider(true)">保存并设为默认</button>
-                <button class="secondary" onclick="saveCustomProvider(false)">仅保存网关</button>
+
+              <div class="card">
+                <h3>环境变量</h3>
+                <div id="detailEnvVars"></div>
+              </div>
+
+              <div class="card">
+                <h3>资源配置</h3>
+                <div class="info-grid" id="detailResourcesInfo"></div>
               </div>
             </div>
-          </details>
-        </div>
-      </div>
-    </section>
 
-    <!-- 3. MCP Configuration -->
-    <section id="tab-mcps" class="hidden">
-      <div class="sheet">
-        <div class="section-block">
-          <h2>注册 MCP Server</h2>
-          <p class="section-desc">连接知识库、经营指标、ERP 或自定义工具服务，保存后可在会话中按需挂载。</p>
-          <div class="grid-2">
-            <div class="field">
-              <label for="mcpId">MCP 标识</label>
-              <input id="mcpId" placeholder="knowledge-base-mcp" />
+            <!-- Subtab 2: Debug Playground -->
+            <div id="dtab-debug" class="hidden">
+              <div class="chat-wrap">
+                <div class="chat-bar">
+                  <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+                    <span style="font-weight:600;font-size:13px;">在线调试</span>
+                    <span class="muted">Session: <code id="debugSessionId">未创建</code></span>
+                    <span class="muted" id="debugContextInfo"></span>
+                    <span class="badge-tag" id="debugRunStatus">空闲</span>
+                  </div>
+                  <div style="display:flex;gap:8px;">
+                    <button class="sm" onclick="inspectDebugContext()">上下文水位</button>
+                    <button class="sm" onclick="compactDebugSession()">压缩上下文</button>
+                    <button class="sm" onclick="resetDebugSession()">新会话</button>
+                    <button id="debugCancelBtn" class="sm danger hidden" onclick="cancelDebugRun()">停止</button>
+                  </div>
+                </div>
+                <div id="debugMessages" class="chat-messages">
+                  <div class="msg system">当前已加载该 Agent 的独立模型、系统提示词、Skill 与 MCP 配置。发送消息即可实时流式调试。</div>
+                </div>
+                <div class="chat-composer">
+                  <textarea id="debugInput" rows="2" placeholder="输入测试问题，Cmd/Ctrl + Enter 发送..." onkeydown="handleDebugKeydown(event)"></textarea>
+                  <button id="debugSendBtn" class="primary" onclick="sendDebugMessage()">发送</button>
+                </div>
+              </div>
             </div>
-            <div class="field">
-              <label for="mcpTransport">传输协议</label>
-              <select id="mcpTransport" onchange="toggleMcpFields()">
-                <option value="http">Streamable HTTP (http)</option>
-                <option value="sse">SSE (sse)</option>
-                <option value="stdio">本地命令 (stdio，需开启白名单)</option>
-              </select>
+
+            <!-- Subtab 3: System Prompt -->
+            <div id="dtab-prompt" class="hidden">
+              <div class="card">
+                <h3>系统提示词 (System Prompt)</h3>
+                <p class="muted" style="margin-top:0;">独立注入到当前 Agent 的 Pi Harness 会话中；保存将自动生成一个新的配置版本。</p>
+                <div class="field" style="margin-bottom:12px;">
+                  <textarea id="detailPromptEditor" rows="14" placeholder="输入该 Agent 的角色定位、业务规则、输出规范..."></textarea>
+                </div>
+                <div style="display:flex;gap:10px;align-items:center;">
+                  <input id="detailPromptNote" placeholder="版本变更说明（可选）" style="flex:1;" />
+                  <button class="primary" onclick="saveDetailPrompt()">保存并发布新版本</button>
+                </div>
+              </div>
             </div>
-            <div class="field" id="mcpUrlWrap">
-              <label for="mcpUrl">服务地址 (URL)</label>
-              <input id="mcpUrl" placeholder="https://mcp.internal/mcp" />
+
+            <!-- Subtab 4: Versions -->
+            <div id="dtab-versions" class="hidden">
+              <div class="card">
+                <h3>Endpoint 与版本管理</h3>
+                <div id="detailVersionsTable">加载中...</div>
+              </div>
             </div>
-            <div class="field hidden" id="mcpCmdWrap">
-              <label for="mcpCmd">可执行命令</label>
-              <input id="mcpCmd" placeholder="npx" />
+
+            <!-- Subtab 5: Sessions -->
+            <div id="dtab-sessions" class="hidden">
+              <div class="card">
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
+                  <h3 style="margin:0;">实例与 Session</h3>
+                  <button class="sm" onclick="loadAgentSessions()">↻ 刷新</button>
+                </div>
+                <div id="detailSessionsTable">加载中...</div>
+              </div>
             </div>
-            <div class="field hidden" id="mcpArgsWrap">
-              <label for="mcpArgs">命令参数 (JSON 数组)</label>
-              <input id="mcpArgs" placeholder='["-y", "@modelcontextprotocol/server-everything"]' />
+
+            <!-- Subtab 6: API Access -->
+            <div id="dtab-api" class="hidden">
+              <div class="card">
+                <h3>专属调用 Endpoint 与 API Key</h3>
+                <div class="info-grid" style="margin-bottom:16px;">
+                  <div>
+                    <div class="info-item-label">Endpoint URL</div>
+                    <div class="info-item-value mono" id="apiEndpointUrl">-</div>
+                  </div>
+                  <div>
+                    <div class="info-item-label">Agent API Key</div>
+                    <div style="display:flex;align-items:center;gap:8px;">
+                      <span class="mono" id="apiKeyPreview">-</span>
+                      <button class="sm" onclick="rotateCurrentAgentKey()">重置 API Key</button>
+                    </div>
+                  </div>
+                </div>
+                <div id="newApiKeyBanner" class="hidden" style="padding:12px 14px;background:#ecfdf5;border:1px solid #a7f3d0;border-radius:8px;margin-bottom:16px;">
+                  <div style="font-weight:600;color:#065f46;margin-bottom:4px;">新 API Key 已生成（仅展示一次，请立即保存）：</div>
+                  <div style="display:flex;align-items:center;gap:10px;">
+                    <code id="newApiKeyValue" style="font-size:13px;word-break:break-all;"></code>
+                    <button class="sm primary" onclick="copyText(document.getElementById('newApiKeyValue').textContent)">复制</button>
+                  </div>
+                </div>
+
+                <div style="display:flex;gap:8px;margin-bottom:8px;">
+                  <button class="sm" onclick="renderApiSnippet('curl')">cURL</button>
+                  <button class="sm" onclick="renderApiSnippet('node')">Node.js</button>
+                  <button class="sm" onclick="renderApiSnippet('python')">Python</button>
+                  <button class="sm" style="margin-left:auto;" onclick="copyText(document.getElementById('apiSnippetCode').textContent)">复制代码</button>
+                </div>
+                <pre id="apiSnippetCode" class="code-block"></pre>
+              </div>
             </div>
-            <div class="field">
-              <label for="mcpExposure">工具暴露模式</label>
-              <select id="mcpExposure">
-                <option value="immediate">immediate（直接暴露全部工具）</option>
-                <option value="deferred">deferred（通过 tool_search 按需发现）</option>
-              </select>
+
+            <!-- Subtab 7: Channels / Triggers -->
+            <div id="dtab-channels" class="hidden">
+              <div class="card">
+                <h3>绑定外部触发器（Webhook / Cron）</h3>
+                <div class="grid-2" style="margin-bottom:12px;">
+                  <div class="field">
+                    <label>触发器名称</label>
+                    <input id="trgName" placeholder="例如：钉钉告警巡检" />
+                  </div>
+                  <div class="field">
+                    <label>类型</label>
+                    <select id="trgType">
+                      <option value="webhook">Webhook 回调触发</option>
+                      <option value="cron">Cron 定时触发</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label>Cron 表达式（定时类型必填）</label>
+                    <input id="trgCron" placeholder="0 9 * * 1-5" />
+                  </div>
+                  <div class="field">
+                    <label>Webhook Secret（可选）</label>
+                    <input id="trgSecret" placeholder="留空则使用全局配置" />
+                  </div>
+                </div>
+                <div class="field" style="margin-bottom:12px;">
+                  <label>Prompt 模板（支持 {{payload.xxx}} 变量）</label>
+                  <textarea id="trgPrompt" rows="3" placeholder="请处理以下告警事件：{{payload.message}}"></textarea>
+                </div>
+                <button class="primary" onclick="createAgentTrigger()">+ 绑定触发器</button>
+              </div>
+
+              <div class="card">
+                <h3>已绑定渠道与触发器</h3>
+                <div id="detailTriggersList">加载中...</div>
+              </div>
             </div>
-            <div class="field">
-              <label for="mcpDesc">说明（可选）</label>
-              <input id="mcpDesc" placeholder="例如：企业只读经营指标查询" />
+
+            <!-- Subtab 8: Observability -->
+            <div id="dtab-observability" class="hidden">
+              <div class="kpi-grid-4">
+                <div class="kpi-card">
+                  <div class="kpi-label">总运行次数</div>
+                  <div class="kpi-value" id="obsTotalRuns">0</div>
+                </div>
+                <div class="kpi-card">
+                  <div class="kpi-label">成功率</div>
+                  <div class="kpi-value" id="obsSuccessRate">-</div>
+                </div>
+                <div class="kpi-card">
+                  <div class="kpi-label">平均耗时</div>
+                  <div class="kpi-value" id="obsAvgLatency">-</div>
+                </div>
+                <div class="kpi-card">
+                  <div class="kpi-label">累计 Input Tokens</div>
+                  <div class="kpi-value" id="obsTotalTokens">0</div>
+                </div>
+              </div>
+              <div class="card">
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;">
+                  <h3 style="margin:0;">最近运行记录</h3>
+                  <button class="sm" onclick="loadAgentObservability()">↻ 刷新</button>
+                </div>
+                <div id="detailRunsTable">加载中...</div>
+              </div>
             </div>
           </div>
-          <div class="field" style="margin-top:12px">
-            <label for="mcpHeaders">请求头 Headers（JSON 对象，可选，落库加密存储）</label>
-            <textarea id="mcpHeaders" rows="2" placeholder='{"Authorization": "Bearer ..."}'></textarea>
+        </div>
+      </section>
+
+      <!-- 3. Global Sessions View -->
+      <section id="view-sessions" class="hidden">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px;">
+          <h1 class="page-title" style="margin:0;">会话</h1>
+          <button onclick="loadGlobalSessions()">↻ 刷新</button>
+        </div>
+        <div class="card">
+          <div id="globalSessionsTable">加载中...</div>
+        </div>
+      </section>
+
+      <!-- 4. Model Connections View -->
+      <section id="view-models" class="hidden">
+        <h1 class="page-title">模型连接</h1>
+        <div class="card">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+            <h3 style="margin:0;">平台内置模型连接</h3>
+            <span class="muted">当前全局默认：<strong id="currentDefaultLabel">-</strong></span>
           </div>
-          <div class="actions">
-            <button class="primary" onclick="saveMcp()">保存 MCP</button>
-          </div>
+          <p class="muted" style="margin-top:0;">在管理平台统一配置模型 API Key 后，创建任意 Agent 时可直接选择应用。</p>
+          <div id="presetsContainer">加载中...</div>
         </div>
 
-        <div class="section-block">
-          <h2>已注册服务</h2>
-          <div id="mcpsList" class="muted">加载中...</div>
-        </div>
-      </div>
-    </section>
-
-    <!-- 4. Skills Configuration -->
-    <section id="tab-skills" class="hidden">
-      <div class="sheet">
-        <div class="section-block">
-          <h2>上传本地技能包</h2>
-          <p class="section-desc">直接选择本机已有的技能文件夹（含 SKILL.md 与 scripts/* 等全部文件）或单个 SKILL.md 文件，上传后自动存入对象存储与数据库，多实例与沙箱即时同步。</p>
-          <div class="grid-2">
+        <div class="card">
+          <h3>自定义 OpenAI 兼容网关 / 私有模型</h3>
+          <div class="grid-3" style="margin-bottom:12px;">
+            <div class="field"><label>Provider 标识</label><input id="provKey" placeholder="vllm-internal" /></div>
+            <div class="field"><label>Base URL</label><input id="provBaseUrl" placeholder="https://api.example.com/v1" /></div>
+            <div class="field"><label>API Key</label><input id="provApiKey" type="password" placeholder="sk-..." /></div>
             <div class="field">
-              <label for="uploadSkillName">安装后的技能名称（选文件夹自动识别）</label>
+              <label>模型 ID（支持拉取后选择或手填）</label>
+              <input id="provModel" list="customModelsDatalist" placeholder="Qwen2.5-72B-Instruct" />
+              <datalist id="customModelsDatalist"></datalist>
+            </div>
+            <div class="field"><label>Context Window</label><input id="provCtx" type="number" placeholder="128000" /></div>
+            <div class="field"><label>Max Output Tokens</label><input id="provMaxOut" type="number" placeholder="8192" /></div>
+          </div>
+          <div id="customCatalogStatus" class="muted" style="margin-bottom:10px;">填写 Base URL 与 API Key 后可点击「拉取模型」自动获取接口下所有模型 ID。</div>
+          <div style="display:flex;gap:10px;flex-wrap:wrap;">
+            <button onclick="fetchCustomProviderModels()">↻ 拉取模型</button>
+            <button class="primary" onclick="saveCustomProvider(true)">保存并设为默认</button>
+            <button onclick="saveCustomProvider(false)">仅保存连接</button>
+          </div>
+          <div id="customProvidersList" style="margin-top:16px;"></div>
+        </div>
+      </section>
+
+      <!-- 5. Skill Management View -->
+      <section id="view-skills" class="hidden">
+        <h1 class="page-title">Skill 管理</h1>
+        <div class="card">
+          <h3>上传本地技能包</h3>
+          <p class="muted" style="margin-top:0;">选择本机技能文件夹（含 SKILL.md 与 scripts/* 等全部文件）或单个 SKILL.md，上传后自动同步集群，创建 Agent 时可直接勾选挂载。</p>
+          <div class="grid-3" style="margin-bottom:10px;">
+            <div class="field">
+              <label>技能名称（选文件夹自动识别）</label>
               <input id="uploadSkillName" placeholder="例如：deep-research" />
             </div>
             <div class="field">
-              <label for="uploadSkillFolder">选择本地技能文件夹</label>
+              <label>选择本地技能文件夹</label>
               <input id="uploadSkillFolder" type="file" webkitdirectory directory multiple onchange="handleSkillFilesPicked(this.files, true)" />
             </div>
             <div class="field">
-              <label for="uploadSkillFiles">或选择单个 / 多个文件（如 SKILL.md）</label>
+              <label>或选择单个/多个文件</label>
               <input id="uploadSkillFiles" type="file" multiple onchange="handleSkillFilesPicked(this.files, false)" />
             </div>
           </div>
-          <div id="uploadSkillPreview" class="muted" style="margin-top:10px">尚未选择文件</div>
-          <div class="actions">
+          <div id="uploadSkillPreview" class="muted" style="margin-bottom:10px;">尚未选择文件</div>
+          <div style="display:flex;gap:10px;">
             <button id="uploadSkillBtn" class="primary" onclick="uploadSkillPackage()" disabled>上传并安装技能</button>
-            <button class="secondary" onclick="clearSkillUpload()">清空选择</button>
+            <button onclick="clearSkillUpload()">清空选择</button>
           </div>
         </div>
 
-        <div class="section-block">
-          <h2>在线编写技能 (SKILL.md)</h2>
-          <p class="section-desc">适合快速新建或微调单文件技能；保存后自动同步至共享存储并广播全集群热刷新。</p>
-          <div class="grid-2">
-            <div class="field">
-              <label for="skillName">技能名称</label>
-              <input id="skillName" placeholder="structured-report" />
-            </div>
-            <div class="field">
-              <label for="skillTags">标签（逗号分隔）</label>
-              <input id="skillTags" placeholder="analysis, reporting" />
-            </div>
+        <div class="card">
+          <h3>在线编写技能 (SKILL.md)</h3>
+          <div class="grid-2" style="margin-bottom:10px;">
+            <div class="field"><label>技能名称</label><input id="skillName" placeholder="structured-report" /></div>
+            <div class="field"><label>标签（逗号分隔）</label><input id="skillTags" placeholder="analysis, reporting" /></div>
           </div>
-          <div class="field" style="margin-top:12px">
-            <label for="skillDesc">触发描述</label>
+          <div class="field" style="margin-bottom:10px;">
+            <label>触发描述</label>
             <input id="skillDesc" placeholder="向 Agent 说明何时激活此技能" />
           </div>
-          <div class="field" style="margin-top:12px">
-            <label for="skillBody">执行步骤 (Markdown)</label>
-            <textarea id="skillBody" rows="8" placeholder="# Procedure&#10;1. ..."></textarea>
+          <div class="field" style="margin-bottom:12px;">
+            <label>执行步骤 (Markdown)</label>
+            <textarea id="skillBody" rows="7" placeholder="# Procedure&#10;1. ..."></textarea>
           </div>
-          <div class="actions">
+          <div style="display:flex;align-items:center;gap:10px;">
             <button class="primary" onclick="saveSkill()">保存并生效</button>
-            <button class="secondary" onclick="reloadSkills()">重新扫描目录</button>
-            <label class="check-item" style="margin-left:8px">
-              <input id="skillDisabled" type="checkbox" /> 禁用该技能
+            <button onclick="reloadSkills()">重新扫描目录</button>
+            <label class="check-item"><input id="skillDisabled" type="checkbox" /> 禁用该技能</label>
+          </div>
+        </div>
+
+        <div class="card">
+          <h3>已加载技能</h3>
+          <div id="skillsList">加载中...</div>
+        </div>
+      </section>
+
+      <!-- 6. MCP Tool Management View -->
+      <section id="view-mcps" class="hidden">
+        <h1 class="page-title">工具管理 (MCP)</h1>
+
+        <div class="card">
+          <h3>内置连接器（开箱即用）</h3>
+          <p class="muted" style="margin-top:0;">已内置预装官方 MCP 服务，填入连接地址与 Token 后即可启用，创建 Agent 时可直接勾选挂载。</p>
+          <div id="builtinMcpsGrid" class="grid-2">加载中...</div>
+        </div>
+
+        <div class="card">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;gap:12px;flex-wrap:wrap;">
+            <h3 style="margin:0;">注册 / 更新 MCP 服务</h3>
+            <div style="display:flex;gap:6px;">
+              <button id="mcpModeFormBtn" class="sm primary" onclick="switchMcpMode('form')">表单配置</button>
+              <button id="mcpModeJsonBtn" class="sm" onclick="switchMcpMode('json')">JSON 配置</button>
+            </div>
+          </div>
+          <p class="muted" style="margin-top:0;">在此统一配置 MCP Server 后，可在任意 Agent 中按需勾选挂载，实现工具权限隔离。支持标准 <code>mcpServers</code> JSON 批量导入。</p>
+
+          <!-- Form Mode -->
+          <div id="mcpFormPanel">
+            <div class="grid-3" style="margin-bottom:10px;">
+              <div class="field"><label>MCP 标识 (ID)</label><input id="mcpId" placeholder="oracle-prod" /></div>
+              <div class="field">
+                <label>传输协议</label>
+                <select id="mcpTransport" onchange="toggleMcpFields()">
+                  <option value="http">Streamable HTTP (http)</option>
+                  <option value="sse">SSE (sse)</option>
+                  <option value="stdio">Stdio (本地命令)</option>
+                </select>
+              </div>
+              <div class="field">
+                <label>工具暴露模式</label>
+                <select id="mcpExposure">
+                  <option value="immediate">immediate (直接加载)</option>
+                  <option value="deferred">deferred (按需检索)</option>
+                </select>
+              </div>
+            </div>
+            <div class="grid-2" style="margin-bottom:10px;">
+              <div class="field" id="mcpUrlWrap"><label>服务 URL</label><input id="mcpUrl" placeholder="https://mcp.example.com/mcp" /></div>
+              <div class="field hidden" id="mcpCmdWrap"><label>Command</label><input id="mcpCmd" placeholder="npx" /></div>
+              <div class="field hidden" id="mcpArgsWrap"><label>Args (JSON 数组)</label><input id="mcpArgs" placeholder='["-y", "@modelcontextprotocol/server-xxx"]' /></div>
+              <div class="field"><label>描述</label><input id="mcpDesc" placeholder="用途说明" /></div>
+            </div>
+            <div class="field" style="margin-bottom:12px;">
+              <label>Headers (JSON 对象，可选)</label>
+              <input id="mcpHeaders" placeholder='{"Authorization": "Bearer ..."}' />
+            </div>
+            <button class="primary" onclick="saveMcp()">保存 MCP 服务</button>
+          </div>
+
+          <!-- JSON Mode -->
+          <div id="mcpJsonPanel" class="hidden">
+            <div class="field" style="margin-bottom:10px;">
+              <label>粘贴 MCP JSON 配置（支持 <code>{ "mcpServers": { ... } }</code>、单个对象或数组，可一次导入多个）</label>
+              <textarea id="mcpJsonInput" class="mono" rows="12" placeholder='{
+  "mcpServers": {
+    "oracle-prod": {
+      "transport": "http",
+      "url": "https://mcp.example.com/mcp",
+      "headers": {
+        "Authorization": "Bearer your-token"
+      },
+      "description": "Oracle 数据库查询服务"
+    }
+  }
+}'></textarea>
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+              <button class="primary" onclick="saveMcpFromJson()">解析并保存 MCP</button>
+              <button onclick="formatMcpJson()">格式化 JSON</button>
+              <button onclick="insertMcpJsonExample()">填充示例</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <h3>已注册 MCP 服务</h3>
+          <div id="mcpsList">加载中...</div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Modal: Create / Edit Agent -->
+  <div id="agentModalBackdrop" class="modal-backdrop hidden">
+    <div class="modal">
+      <div class="modal-head">
+        <h3 id="agentModalTitle">创建 Agent</h3>
+        <button class="sm" onclick="closeAgentModal()">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="grid-2">
+          <div class="field">
+            <label>Agent 名称 *</label>
+            <input id="agName" placeholder="例如：agent-harness-ops" />
+          </div>
+          <div class="field">
+            <label>状态</label>
+            <select id="agStatus">
+              <option value="healthy">正常 (healthy)</option>
+              <option value="stopped">已停用 (stopped)</option>
+              <option value="error">异常 (error)</option>
+            </select>
+          </div>
+        </div>
+        <div class="field">
+          <label>描述</label>
+          <input id="agDesc" placeholder="简要说明该 Agent 的职责与使用场景" />
+        </div>
+
+        <div class="grid-3">
+          <div class="field">
+            <label>模型连接 (复用主平台资产)</label>
+            <select id="agProvider" onchange="onAgProviderChange(true)"></select>
+            <div id="agProviderHint" class="muted" style="font-size:11.5px;"></div>
+          </div>
+          <div class="field">
+            <label>模型 ID（下拉搜索选择或手填）</label>
+            <div class="combo-wrap" id="agModelCombo">
+              <input id="agModelId" autocomplete="off" placeholder="留空跟随主连接默认模型" onfocus="openAgModelMenu(false)" oninput="openAgModelMenu(true)" />
+              <button type="button" class="combo-toggle" title="展开全部模型" onclick="toggleAgModelMenu(event)">▾</button>
+              <div id="agModelMenu" class="combo-menu hidden"></div>
+            </div>
+          </div>
+          <div class="field">
+            <label>思考强度</label>
+            <select id="agThinking">
+              <option value="off">off</option>
+              <option value="minimal">minimal</option>
+              <option value="low">low</option>
+              <option value="medium" selected>medium</option>
+              <option value="high">high</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="field">
+          <label>系统提示词 (System Prompt)</label>
+          <textarea id="agSystemPrompt" rows="4" placeholder="定义该 Agent 的独立系统提示词..."></textarea>
+        </div>
+
+        <div class="field">
+          <label>绑定 Skill（来自平台 Skill 管理）</label>
+          <div id="agSkillsPicker" class="check-list"></div>
+        </div>
+
+        <div class="field">
+          <label>绑定 MCP 工具服务（来自平台工具管理）</label>
+          <div id="agMcpsPicker" class="check-list"></div>
+        </div>
+
+        <div class="field">
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <label>环境变量（加密落盘，注入独立运行环境）</label>
+            <button class="sm" type="button" onclick="addEnvRow()">+ 添加变量</button>
+          </div>
+          <div id="agEnvRows"></div>
+        </div>
+
+        <div class="grid-3">
+          <div class="field">
+            <label>CPU 规格</label>
+            <select id="agCpu">
+              <option value="1核">1核</option>
+              <option value="2核">2核</option>
+              <option value="4核">4核</option>
+            </select>
+          </div>
+          <div class="field">
+            <label>内存规格</label>
+            <select id="agMemoryMb">
+              <option value="1024">1G (1024MB)</option>
+              <option value="2048" selected>2G (2048MB)</option>
+              <option value="4096">4G (4096MB)</option>
+              <option value="8192">8G (8192MB)</option>
+            </select>
+          </div>
+          <div class="field">
+            <label>并行 Session 上限</label>
+            <input id="agMaxSessions" type="number" value="5" min="1" max="100" />
+          </div>
+        </div>
+
+        <div class="grid-3">
+          <div class="field">
+            <label>Session TTL (秒)</label>
+            <input id="agSessionTtl" type="number" value="3600" min="60" />
+          </div>
+          <div class="field">
+            <label>沙箱网络策略</label>
+            <select id="agNetworkPolicy">
+              <option value="none">none (无外网)</option>
+              <option value="bridge">bridge (允许外网)</option>
+            </select>
+          </div>
+          <div class="field" style="justify-content:flex-end;">
+            <label class="check-item" style="height:34px;">
+              <input id="agSandboxEnabled" type="checkbox" /> 启用容器沙箱隔离
             </label>
           </div>
         </div>
 
-        <div class="section-block">
-          <h2>已加载技能</h2>
-          <div id="skillsList" class="muted">加载中...</div>
+        <div class="field hidden" id="agChangeNoteWrap">
+          <label>版本变更说明</label>
+          <input id="agChangeNote" placeholder="例如：新增 oracle-mcp 工具绑定" />
         </div>
       </div>
-    </section>
-  </main>
+      <div class="modal-foot">
+        <button onclick="closeAgentModal()">取消</button>
+        <button class="primary" id="agentModalSubmitBtn" onclick="submitAgentModal()">创建 Agent</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal: Create Space -->
+  <div id="spaceModalBackdrop" class="modal-backdrop hidden">
+    <div class="modal modal-sm">
+      <div class="modal-head">
+        <h3>新建工作空间 (Space)</h3>
+        <button class="sm" onclick="closeSpaceModal()">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="field">
+          <label>空间名称 *</label>
+          <input id="spName" placeholder="例如：finance-ops" />
+        </div>
+        <div class="field">
+          <label>空间描述</label>
+          <input id="spDesc" placeholder="该业务线或团队的工作空间说明" />
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button onclick="closeSpaceModal()">取消</button>
+        <button class="primary" onclick="submitSpaceModal()">创建空间</button>
+      </div>
+    </div>
+  </div>
 
   <div id="toast"></div>
 
@@ -774,9 +1501,21 @@ export const ADMIN_UI_HTML = `<!doctype html>
     const apiKeyEl = document.getElementById("apiKeyInput");
     apiKeyEl.value = sessionStorage.getItem("ar_api_key") || "";
 
+    let spacesCache = [];
+    let currentSpaceId = localStorage.getItem("ar_space_id") || "";
+    let agentsCache = [];
+    let agentViewMode = "card";
+    let currentAgent = null;
+    let editingAgentId = null;
     let modelSettingsCache = null;
-    let activeRunId = "";
-    let chatSending = false;
+    let skillsCache = [];
+    let mcpsCache = [];
+
+    // Debug state
+    let debugSessionId = "";
+    let debugActiveRunId = "";
+    let debugSending = false;
+    let currentApiSnippetLang = "curl";
 
     function escapeHtml(str) {
       return String(str ?? "")
@@ -784,6 +1523,30 @@ export const ADMIN_UI_HTML = `<!doctype html>
         .replace(/</g, "&lt;")
         .replace(/>/g, "&gt;")
         .replace(/"/g, "&quot;");
+    }
+
+    function fmtDate(iso) {
+      if (!iso) return "-";
+      const d = new Date(iso);
+      if (isNaN(d.getTime())) return iso;
+      const p = (n) => String(n).padStart(2, "0");
+      return d.getFullYear() + "-" + p(d.getMonth() + 1) + "-" + p(d.getDate()) + " " + p(d.getHours()) + ":" + p(d.getMinutes()) + ":" + p(d.getSeconds());
+    }
+
+    function fmtDateShort(iso) {
+      if (!iso) return "-";
+      return String(iso).slice(0, 10);
+    }
+
+    function fmtMem(mb) {
+      if (!mb) return "2G";
+      return mb >= 1024 ? (Math.round((mb / 1024) * 10) / 10) + "G" : mb + "M";
+    }
+
+    function statusBadgeHtml(status) {
+      if (status === "healthy") return '<span class="badge badge-healthy">✓ 正常</span>';
+      if (status === "error") return '<span class="badge badge-error">✕ 异常</span>';
+      return '<span class="badge badge-stopped">● 已停用</span>';
     }
 
     function toast(msg, isError = false) {
@@ -795,10 +1558,19 @@ export const ADMIN_UI_HTML = `<!doctype html>
       window.__toastTimer = setTimeout(() => { el.style.display = "none"; }, 3200);
     }
 
+    async function copyText(text) {
+      try {
+        await navigator.clipboard.writeText(text);
+        toast("已复制到剪贴板");
+      } catch {
+        toast("复制失败，请手动选中复制", true);
+      }
+    }
+
     function saveApiKey() {
       sessionStorage.setItem("ar_api_key", apiKeyEl.value.trim());
       toast("API Key 已应用于当前会话");
-      loadAll();
+      boot();
     }
 
     async function api(path, opts = {}) {
@@ -811,22 +1583,27 @@ export const ADMIN_UI_HTML = `<!doctype html>
       return data;
     }
 
-    function switchTab(name) {
-      document.querySelectorAll(".tab").forEach((b) => {
-        b.classList.toggle("active", b.dataset.tab === name);
+    // ===== Navigation =====
+    function navigate(view) {
+      const ws = document.getElementById("workspace");
+      ws.classList.toggle("no-pad", view === "agent-detail");
+
+      document.querySelectorAll(".sidebar .nav-item").forEach((el) => {
+        el.classList.toggle("active", el.dataset.view === (view === "agent-detail" ? "agents" : view));
       });
-      ["chat", "models", "mcps", "skills"].forEach((t) => {
-        document.getElementById("tab-" + t).classList.toggle("hidden", t !== name);
+
+      ["agents", "agent-detail", "sessions", "models", "skills", "mcps"].forEach((v) => {
+        document.getElementById("view-" + v).classList.toggle("hidden", v !== view);
       });
+
+      if (view === "agents") loadAgents();
+      if (view === "sessions") loadGlobalSessions();
+      if (view === "models") loadModels();
+      if (view === "skills") loadSkills();
+      if (view === "mcps") loadMcps();
     }
 
-    function toggleMcpFields() {
-      const isStdio = document.getElementById("mcpTransport").value === "stdio";
-      document.getElementById("mcpUrlWrap").classList.toggle("hidden", isStdio);
-      document.getElementById("mcpCmdWrap").classList.toggle("hidden", !isStdio);
-      document.getElementById("mcpArgsWrap").classList.toggle("hidden", !isStdio);
-    }
-
+    // ===== Health & Spaces =====
     async function loadHealth() {
       try {
         const res = await fetch("/readyz");
@@ -838,99 +1615,1192 @@ export const ADMIN_UI_HTML = `<!doctype html>
       }
     }
 
+    async function loadSpaces() {
+      const data = await api("/v1/admin/spaces");
+      spacesCache = data.spaces || [];
+      if (!currentSpaceId || !spacesCache.some((s) => s.id === currentSpaceId)) {
+        currentSpaceId = spacesCache[0]?.id || "space_default";
+        localStorage.setItem("ar_space_id", currentSpaceId);
+      }
+      const sel = document.getElementById("spaceSelect");
+      sel.innerHTML = spacesCache.map((s) =>
+        '<option value="' + escapeHtml(s.id) + '" ' + (s.id === currentSpaceId ? "selected" : "") + '>' + escapeHtml(s.name) + '</option>'
+      ).join("");
+    }
+
+    function onSpaceChange(spaceId) {
+      currentSpaceId = spaceId;
+      localStorage.setItem("ar_space_id", spaceId);
+      navigate("agents");
+    }
+
+    function openSpaceModal() {
+      document.getElementById("spName").value = "";
+      document.getElementById("spDesc").value = "";
+      document.getElementById("spaceModalBackdrop").classList.remove("hidden");
+    }
+    function closeSpaceModal() {
+      document.getElementById("spaceModalBackdrop").classList.add("hidden");
+    }
+    async function submitSpaceModal() {
+      const name = document.getElementById("spName").value.trim();
+      if (!name) return toast("请填写空间名称", true);
+      try {
+        const created = await api("/v1/admin/spaces", {
+          method: "POST",
+          body: JSON.stringify({ name, description: document.getElementById("spDesc").value.trim() }),
+        });
+        currentSpaceId = created.id;
+        localStorage.setItem("ar_space_id", currentSpaceId);
+        closeSpaceModal();
+        await loadSpaces();
+        navigate("agents");
+        toast("空间 " + created.name + " 创建成功");
+      } catch (e) { toast(e.message, true); }
+    }
+
+    // ===== Agent List =====
+    function setAgentViewMode(mode) {
+      agentViewMode = mode;
+      renderAgents();
+    }
+
+    async function loadAgents() {
+      const search = document.getElementById("agentSearchInput").value.trim();
+      const status = document.getElementById("agentStatusFilter").value;
+      const params = new URLSearchParams();
+      if (currentSpaceId) params.set("spaceId", currentSpaceId);
+      if (status) params.set("status", status);
+      if (search) params.set("search", search);
+
+      try {
+        const data = await api("/v1/admin/agents?" + params.toString());
+        agentsCache = data.items || [];
+        document.getElementById("kpiTotal").textContent = data.stats?.total ?? agentsCache.length;
+        document.getElementById("kpiHealthy").textContent = data.stats?.healthy ?? 0;
+        document.getElementById("kpiError").textContent = data.stats?.error ?? 0;
+        renderAgents();
+      } catch (e) {
+        document.getElementById("agentsContainer").innerHTML = '<div class="card" style="color:var(--danger)">' + escapeHtml(e.message) + '</div>';
+      }
+    }
+
+    function renderAgents() {
+      const container = document.getElementById("agentsContainer");
+      if (!agentsCache.length) {
+        container.innerHTML = \`
+          <div class="empty-state">
+            <h4>暂无 Agent</h4>
+            <p>创建一个独立隔离的 Agent Harness，按需挂载平台已配置的模型、Skill 与 MCP 工具。</p>
+            <button class="primary" onclick="openAgentModal()">+ 创建 Agent</button>
+          </div>
+        \`;
+        return;
+      }
+
+      if (agentViewMode === "table") {
+        container.innerHTML = \`
+          <div class="card" style="padding:0;overflow:hidden;">
+            <table>
+              <thead>
+                <tr>
+                  <th>Agent 名称 / ID</th>
+                  <th>状态</th>
+                  <th>模型</th>
+                  <th>版本</th>
+                  <th>规格</th>
+                  <th>已绑定资产</th>
+                  <th>创建时间</th>
+                </tr>
+              </thead>
+              <tbody>
+                \${agentsCache.map((a) => \`
+                  <tr style="cursor:pointer;" onclick="openAgentDetail('\${escapeHtml(a.id)}')">
+                    <td>
+                      <div style="font-weight:600;">\${escapeHtml(a.name)}</div>
+                      <div class="muted mono">\${escapeHtml(a.id)}</div>
+                    </td>
+                    <td>\${statusBadgeHtml(a.status)}</td>
+                    <td><span class="model-pill">\${escapeHtml(a.config?.modelId || "默认模型")}</span></td>
+                    <td class="mono">\${escapeHtml(a.activeVersion)}</td>
+                    <td>\${escapeHtml(a.config?.resources?.cpu || "1核")} \${fmtMem(a.config?.resources?.memoryMb)}</td>
+                    <td class="muted">Skill \${(a.config?.skillNames || []).length} · MCP \${(a.config?.mcpServerIds || []).length}</td>
+                    <td class="muted">\${fmtDateShort(a.createdAt)}</td>
+                  </tr>
+                \`).join("")}
+              </tbody>
+            </table>
+          </div>
+        \`;
+        return;
+      }
+
+      container.innerHTML = '<div class="agent-grid">' + agentsCache.map((a) => {
+        const res = a.config?.resources || {};
+        const skillCnt = (a.config?.skillNames || []).length;
+        const mcpCnt = (a.config?.mcpServerIds || []).length;
+        return \`
+          <div class="agent-card" onclick="openAgentDetail('\${escapeHtml(a.id)}')">
+            <div class="agent-card-head">
+              <div class="agent-card-name">\${escapeHtml(a.name)}</div>
+              \${statusBadgeHtml(a.status)}
+            </div>
+            <div class="agent-card-meta">
+              <span>⚙ 托管 Harness</span>
+              <span>|</span>
+              <span>创建: \${fmtDateShort(a.createdAt)}</span>
+              <span>|</span>
+              <span class="mono">ID: \${escapeHtml(a.id.slice(0, 22))}\${a.id.length > 22 ? "..." : ""}</span>
+            </div>
+            <div class="agent-spec-box">
+              <div class="agent-spec-row">
+                <div>
+                  <div class="spec-k">规格</div>
+                  <div class="spec-v">\${escapeHtml(res.cpu || "1核")} \${fmtMem(res.memoryMb)}</div>
+                </div>
+                <div>
+                  <div class="spec-k">Harness 类型</div>
+                  <div class="spec-v">Pi Harness (\${escapeHtml(a.harnessVersion || "latest")})</div>
+                </div>
+              </div>
+              <div class="agent-pills">
+                <span class="model-pill">✦ \${escapeHtml(a.config?.modelId || "默认模型")}</span>
+                \${skillCnt ? '<span class="model-pill">🧩 Skill ' + skillCnt + '</span>' : ''}
+                \${mcpCnt ? '<span class="model-pill">🔌 MCP ' + mcpCnt + '</span>' : ''}
+                <span class="model-pill mono">\${escapeHtml(a.activeVersion)}</span>
+              </div>
+            </div>
+            <div class="agent-card-desc">\${escapeHtml(a.description || "暂无描述")}</div>
+          </div>
+        \`;
+      }).join("") + '</div>';
+    }
+
+    // ===== Agent Detail =====
+    async function openAgentDetail(agentId, initialSubtab = "overview") {
+      try {
+        currentAgent = await api("/v1/admin/agents/" + encodeURIComponent(agentId));
+        debugSessionId = "";
+        debugActiveRunId = "";
+        document.getElementById("newApiKeyBanner").classList.add("hidden");
+        navigate("agent-detail");
+        renderAgentDetailHeader();
+        renderAgentOverview();
+        switchDetailTab(initialSubtab);
+        loadAgentVersionsDropdown();
+      } catch (e) {
+        toast(e.message, true);
+      }
+    }
+
+    async function refreshCurrentAgent() {
+      if (!currentAgent) return;
+      currentAgent = await api("/v1/admin/agents/" + encodeURIComponent(currentAgent.id));
+      renderAgentDetailHeader();
+      renderAgentOverview();
+      loadAgentVersionsDropdown();
+      toast("已刷新");
+    }
+
+    function renderAgentDetailHeader() {
+      if (!currentAgent) return;
+      document.getElementById("detailAgentName").textContent = currentAgent.name;
+      document.getElementById("detailAgentStatusBadge").innerHTML = statusBadgeHtml(currentAgent.status);
+    }
+
+    async function loadAgentVersionsDropdown() {
+      if (!currentAgent) return;
+      const data = await api("/v1/admin/agents/" + encodeURIComponent(currentAgent.id) + "/versions");
+      const versions = data.versions || [];
+      const sel = document.getElementById("detailVersionSelect");
+      sel.innerHTML = versions.map((v) =>
+        '<option value="' + escapeHtml(v.version) + '" ' + (v.version === currentAgent.activeVersion ? "selected" : "") + '>版本 ' + escapeHtml(v.version) + '</option>'
+      ).join("");
+    }
+
+    async function onDetailVersionSwitch(version) {
+      if (!currentAgent || version === currentAgent.activeVersion) return;
+      try {
+        currentAgent = await api("/v1/admin/agents/" + encodeURIComponent(currentAgent.id) + "/versions/" + encodeURIComponent(version) + "/activate", {
+          method: "POST",
+          body: JSON.stringify({}),
+        });
+        renderAgentDetailHeader();
+        renderAgentOverview();
+        toast("已切换生效版本至 " + version);
+      } catch (e) { toast(e.message, true); }
+    }
+
+    function switchDetailTab(tab) {
+      document.querySelectorAll(".detail-nav .nav-item").forEach((el) => {
+        el.classList.toggle("active", el.dataset.dtab === tab);
+      });
+      ["overview", "debug", "prompt", "versions", "sessions", "api", "channels", "observability"].forEach((t) => {
+        document.getElementById("dtab-" + t).classList.toggle("hidden", t !== tab);
+      });
+
+      if (tab === "overview") renderAgentOverview();
+      if (tab === "prompt") {
+        document.getElementById("detailPromptEditor").value = currentAgent?.config?.systemPrompt || "";
+        document.getElementById("detailPromptNote").value = "";
+      }
+      if (tab === "versions") loadAgentVersionsTable();
+      if (tab === "sessions") loadAgentSessions();
+      if (tab === "api") renderApiAccessTab();
+      if (tab === "channels") loadAgentTriggers();
+      if (tab === "observability") loadAgentObservability();
+    }
+
+    function renderAgentOverview() {
+      if (!currentAgent) return;
+      const cfg = currentAgent.config || {};
+      const res = cfg.resources || {};
+
+      document.getElementById("detailBasicInfo").innerHTML = \`
+        <div><div class="info-item-label">Agent ID</div><div class="info-item-value mono">\${escapeHtml(currentAgent.id)}</div></div>
+        <div><div class="info-item-label">部署方式</div><div class="info-item-value">Managed (云端托管)</div></div>
+        <div><div class="info-item-label">创建时间</div><div class="info-item-value">\${fmtDate(currentAgent.createdAt)}</div></div>
+        <div><div class="info-item-label">更新时间</div><div class="info-item-value">\${fmtDate(currentAgent.updatedAt)}</div></div>
+        <div><div class="info-item-label">模型连接</div><div class="info-item-value">\${escapeHtml(cfg.modelProvider || "平台默认")}</div></div>
+        <div><div class="info-item-label">模型</div><div class="info-item-value"><span class="model-pill">✦ \${escapeHtml(cfg.modelId || "平台默认")}</span></div></div>
+        <div><div class="info-item-label">思考强度</div><div class="info-item-value">\${escapeHtml(cfg.thinkingLevel || "medium")}</div></div>
+        <div><div class="info-item-label">配置版本</div><div class="info-item-value mono">\${escapeHtml(currentAgent.activeVersion)}</div></div>
+        <div><div class="info-item-label">Harness</div><div class="info-item-value">Pi Harness</div></div>
+        <div><div class="info-item-label">Harness 版本</div><div class="info-item-value mono">latest(\${escapeHtml(currentAgent.harnessVersion || "20261223")})</div></div>
+      \`;
+
+      const skills = cfg.skillNames || [];
+      document.getElementById("detailBoundSkills").innerHTML = skills.length
+        ? skills.map((s) => '<span class="badge-tag">🧩 ' + escapeHtml(s) + '</span>').join("")
+        : '<span class="muted">未绑定 Skill</span>';
+
+      const mcps = cfg.mcpServerIds || [];
+      document.getElementById("detailBoundMcps").innerHTML = mcps.length
+        ? mcps.map((m) => '<span class="badge-tag">🔌 ' + escapeHtml(m) + '</span>').join("")
+        : '<span class="muted">未绑定 MCP 工具</span>';
+
+      const envKeys = cfg.envVarKeys || [];
+      document.getElementById("detailEnvVars").innerHTML = envKeys.length
+        ? '<table><thead><tr><th>Key</th><th>Value (脱敏)</th></tr></thead><tbody>' +
+          envKeys.map((k) => '<tr><td class="mono">' + escapeHtml(k) + '</td><td class="mono muted">' + escapeHtml(cfg.envVars?.[k] || "••••••") + '</td></tr>').join("") +
+          '</tbody></table>'
+        : '<div class="muted" style="text-align:center;padding:12px;">暂无环境变量</div>';
+
+      document.getElementById("detailResourcesInfo").innerHTML = \`
+        <div><div class="info-item-label">规格</div><div class="info-item-value">\${escapeHtml(res.cpu || "1核")} \${fmtMem(res.memoryMb)}</div></div>
+        <div><div class="info-item-label">并行 Session 数</div><div class="info-item-value">\${res.maxConcurrentSessions ?? 5}</div></div>
+        <div><div class="info-item-label">Session TTL (s)</div><div class="info-item-value">\${res.sessionTtlSec ?? 3600}</div></div>
+        <div><div class="info-item-label">沙箱隔离</div><div class="info-item-value">\${res.sandboxEnabled ? ("已开启 (" + escapeHtml(res.networkPolicy || "none") + ")") : "未开启"}</div></div>
+      \`;
+    }
+
+    async function saveDetailPrompt() {
+      if (!currentAgent) return;
+      try {
+        currentAgent = await api("/v1/admin/agents/" + encodeURIComponent(currentAgent.id), {
+          method: "PUT",
+          body: JSON.stringify({
+            systemPrompt: document.getElementById("detailPromptEditor").value,
+            changeNote: document.getElementById("detailPromptNote").value.trim() || "Updated system prompt",
+            publishNewVersion: true,
+          }),
+        });
+        renderAgentDetailHeader();
+        loadAgentVersionsDropdown();
+        toast("系统提示词已保存，当前生效版本：" + currentAgent.activeVersion);
+      } catch (e) { toast(e.message, true); }
+    }
+
+    async function loadAgentVersionsTable() {
+      if (!currentAgent) return;
+      const el = document.getElementById("detailVersionsTable");
+      try {
+        const data = await api("/v1/admin/agents/" + encodeURIComponent(currentAgent.id) + "/versions");
+        const list = data.versions || [];
+        if (!list.length) { el.innerHTML = '<div class="muted">暂无版本记录</div>'; return; }
+        el.innerHTML = \`
+          <table>
+            <thead><tr><th>版本</th><th>模型</th><th>绑定资产</th><th>变更说明</th><th>创建时间</th><th>操作</th></tr></thead>
+            <tbody>
+              \${list.map((v) => \`
+                <tr>
+                  <td class="mono"><strong>\${escapeHtml(v.version)}</strong> \${v.version === currentAgent.activeVersion ? '<span class="badge badge-healthy">当前生效</span>' : ''}</td>
+                  <td>\${escapeHtml(v.config?.modelProvider || "-")} / \${escapeHtml(v.config?.modelId || "-")}</td>
+                  <td class="muted">Skill \${(v.config?.skillNames || []).length} · MCP \${(v.config?.mcpServerIds || []).length}</td>
+                  <td>\${escapeHtml(v.changeNote || "-")}</td>
+                  <td class="muted">\${fmtDate(v.createdAt)}</td>
+                  <td>
+                    \${v.version === currentAgent.activeVersion
+                      ? '<span class="muted">已生效</span>'
+                      : '<button class="sm" onclick="onDetailVersionSwitch(\\'' + escapeHtml(v.version) + '\\').then(loadAgentVersionsTable)">切换生效</button>'}
+                  </td>
+                </tr>
+              \`).join("")}
+            </tbody>
+          </table>
+        \`;
+      } catch (e) { el.innerHTML = '<div style="color:var(--danger)">' + escapeHtml(e.message) + '</div>'; }
+    }
+
+    async function loadAgentSessions() {
+      if (!currentAgent) return;
+      const el = document.getElementById("detailSessionsTable");
+      try {
+        const data = await api("/v1/admin/agents/" + encodeURIComponent(currentAgent.id) + "/sessions");
+        const list = data.sessions || [];
+        if (!list.length) { el.innerHTML = '<div class="muted">该 Agent 暂无会话记录</div>'; return; }
+        el.innerHTML = \`
+          <table>
+            <thead><tr><th>Session ID</th><th>版本</th><th>运行次数</th><th>压缩次数</th><th>Input Tokens</th><th>最后活跃</th><th>操作</th></tr></thead>
+            <tbody>
+              \${list.map((s) => \`
+                <tr>
+                  <td class="mono">\${escapeHtml(s.id)}</td>
+                  <td class="mono">\${escapeHtml(s.agentVersion || "-")}</td>
+                  <td>\${s.stats?.runCount ?? 0}</td>
+                  <td>\${s.stats?.compactionCount ?? 0}</td>
+                  <td>\${s.stats?.totalInputTokens ?? 0}</td>
+                  <td class="muted">\${fmtDate(s.updatedAt)}</td>
+                  <td>
+                    <button class="sm" onclick="attachSessionToDebug('\${escapeHtml(s.id)}')">调试</button>
+                    <button class="sm" onclick="compactSessionById('\${escapeHtml(s.id)}')">压缩</button>
+                    <button class="sm danger" onclick="deleteSessionById('\${escapeHtml(s.id)}', true)">删除</button>
+                  </td>
+                </tr>
+              \`).join("")}
+            </tbody>
+          </table>
+        \`;
+      } catch (e) { el.innerHTML = '<div style="color:var(--danger)">' + escapeHtml(e.message) + '</div>'; }
+    }
+
+    function attachSessionToDebug(sid) {
+      debugSessionId = sid;
+      document.getElementById("debugSessionId").textContent = sid;
+      switchDetailTab("debug");
+      toast("已切换到会话 " + sid);
+    }
+
+    async function compactSessionById(sid) {
+      try {
+        const res = await api("/v1/sessions/" + encodeURIComponent(sid) + "/compact", { method: "POST", body: JSON.stringify({}) });
+        toast("会话压缩结果：" + res.outcome);
+        loadAgentSessions();
+      } catch (e) { toast(e.message, true); }
+    }
+
+    async function deleteSessionById(sid, isAgentTab) {
+      if (!confirm("确定删除会话 " + sid + " ？")) return;
+      try {
+        await api("/v1/sessions/" + encodeURIComponent(sid), { method: "DELETE" });
+        toast("会话已删除");
+        if (isAgentTab) loadAgentSessions(); else loadGlobalSessions();
+      } catch (e) { toast(e.message, true); }
+    }
+
+    // ===== API Access Tab =====
+    function renderApiAccessTab() {
+      if (!currentAgent) return;
+      const endpoint = window.location.origin + "/v1/agents/" + currentAgent.id + "/runs";
+      document.getElementById("apiEndpointUrl").textContent = endpoint;
+      document.getElementById("apiKeyPreview").textContent = currentAgent.apiKeyPreview || "未生成";
+      renderApiSnippet(currentApiSnippetLang);
+    }
+
+    function renderApiSnippet(lang) {
+      currentApiSnippetLang = lang;
+      if (!currentAgent) return;
+      const endpoint = window.location.origin + "/v1/agents/" + currentAgent.id + "/runs";
+      const tokenPlaceholder = document.getElementById("newApiKeyValue").textContent || "<YOUR_AGENT_API_KEY>";
+      let code = "";
+      if (lang === "curl") {
+        code = \`curl -X POST "\${endpoint}" \\\\
+  -H "Authorization: Bearer \${tokenPlaceholder}" \\\\
+  -H "Content-Type: application/json" \\\\
+  -d '{
+    "mode": "sync",
+    "input": { "prompt": "你好，请介绍一下你的能力" }
+  }'\`;
+      } else if (lang === "node") {
+        code = \`const res = await fetch("\${endpoint}", {
+  method: "POST",
+  headers: {
+    "Authorization": "Bearer \${tokenPlaceholder}",
+    "Content-Type": "application/json",
+  },
+  body: JSON.stringify({
+    mode: "sync",
+    input: { prompt: "你好，请介绍一下你的能力" },
+  }),
+});
+const run = await res.json();
+console.log(run.outputText);\`;
+      } else {
+        code = \`import requests
+
+resp = requests.post(
+    "\${endpoint}",
+    headers={"Authorization": "Bearer \${tokenPlaceholder}"},
+    json={
+        "mode": "sync",
+        "input": {"prompt": "你好，请介绍一下你的能力"},
+    },
+)
+print(resp.json()["outputText"])\`;
+      }
+      document.getElementById("apiSnippetCode").textContent = code;
+    }
+
+    async function rotateCurrentAgentKey() {
+      if (!currentAgent) return;
+      if (!confirm("重置后旧的 Agent API Key 将立即失效，确定继续？")) return;
+      try {
+        const res = await api("/v1/admin/agents/" + encodeURIComponent(currentAgent.id) + "/api-key/rotate", {
+          method: "POST",
+          body: JSON.stringify({}),
+        });
+        currentAgent = res.agent;
+        document.getElementById("apiKeyPreview").textContent = currentAgent.apiKeyPreview || "-";
+        document.getElementById("newApiKeyValue").textContent = res.apiKey;
+        document.getElementById("newApiKeyBanner").classList.remove("hidden");
+        renderApiSnippet(currentApiSnippetLang);
+        toast("API Key 已重置");
+      } catch (e) { toast(e.message, true); }
+    }
+
+    // ===== Channels / Triggers Tab =====
+    async function loadAgentTriggers() {
+      if (!currentAgent) return;
+      const el = document.getElementById("detailTriggersList");
+      try {
+        const data = await api("/v1/admin/agents/" + encodeURIComponent(currentAgent.id) + "/triggers");
+        const list = data.triggers || [];
+        if (!list.length) { el.innerHTML = '<div class="muted">暂无绑定的外部渠道或触发器</div>'; return; }
+        el.innerHTML = list.map((t) => {
+          const fireUrl = window.location.origin + "/v1/triggers/" + encodeURIComponent(t.id) + "/fire";
+          return \`
+            <div class="flat-row">
+              <div>
+                <strong>\${escapeHtml(t.name || t.id)}</strong>
+                <span class="badge-tag" style="margin-left:6px;">\${escapeHtml(t.type)}</span>
+                \${t.cron ? '<span class="muted mono" style="margin-left:6px;">' + escapeHtml(t.cron) + '</span>' : ''}
+                <div class="muted mono" style="margin-top:4px;">POST \${escapeHtml(fireUrl)}</div>
+              </div>
+              <div style="display:flex;gap:8px;">
+                <button class="sm" onclick="copyText('\${escapeHtml(fireUrl)}')">复制地址</button>
+                <button class="sm danger" onclick="deleteAgentTrigger('\${escapeHtml(t.id)}')">删除</button>
+              </div>
+            </div>
+          \`;
+        }).join("");
+      } catch (e) { el.innerHTML = '<div style="color:var(--danger)">' + escapeHtml(e.message) + '</div>'; }
+    }
+
+    async function createAgentTrigger() {
+      if (!currentAgent) return;
+      const promptTemplate = document.getElementById("trgPrompt").value.trim();
+      if (!promptTemplate) return toast("请填写 Prompt 模板", true);
+      try {
+        await api("/v1/admin/agents/" + encodeURIComponent(currentAgent.id) + "/triggers", {
+          method: "POST",
+          body: JSON.stringify({
+            name: document.getElementById("trgName").value.trim() || undefined,
+            type: document.getElementById("trgType").value,
+            cron: document.getElementById("trgCron").value.trim() || undefined,
+            webhookSecret: document.getElementById("trgSecret").value.trim() || undefined,
+            promptTemplate,
+            enabled: true,
+          }),
+        });
+        document.getElementById("trgName").value = "";
+        document.getElementById("trgCron").value = "";
+        document.getElementById("trgPrompt").value = "";
+        toast("触发器已绑定");
+        loadAgentTriggers();
+      } catch (e) { toast(e.message, true); }
+    }
+
+    async function deleteAgentTrigger(id) {
+      try {
+        await api("/v1/triggers/" + encodeURIComponent(id), { method: "DELETE" });
+        toast("已删除触发器");
+        loadAgentTriggers();
+      } catch (e) { toast(e.message, true); }
+    }
+
+    // ===== Observability Tab =====
+    async function loadAgentObservability() {
+      if (!currentAgent) return;
+      const el = document.getElementById("detailRunsTable");
+      try {
+        const data = await api("/v1/admin/agents/" + encodeURIComponent(currentAgent.id) + "/runs?limit=50");
+        const runs = data.runs || [];
+        const total = runs.length;
+        const completed = runs.filter((r) => r.status === "completed").length;
+        const durations = runs.map((r) => r.metrics?.durationMs).filter((d) => typeof d === "number");
+        const avgMs = durations.length ? Math.round(durations.reduce((a, b) => a + b, 0) / durations.length) : 0;
+        const totalTokens = runs.reduce((a, r) => a + (r.metrics?.inputTokens || 0), 0);
+
+        document.getElementById("obsTotalRuns").textContent = total;
+        document.getElementById("obsSuccessRate").textContent = total ? Math.round((completed / total) * 100) + "%" : "-";
+        document.getElementById("obsAvgLatency").textContent = avgMs ? (avgMs / 1000).toFixed(2) + "s" : "-";
+        document.getElementById("obsTotalTokens").textContent = totalTokens.toLocaleString();
+
+        if (!runs.length) { el.innerHTML = '<div class="muted">暂无运行记录</div>'; return; }
+        el.innerHTML = \`
+          <table>
+            <thead><tr><th>Run ID</th><th>版本</th><th>状态</th><th>耗时</th><th>工具调用</th><th>Input Tokens</th><th>时间</th></tr></thead>
+            <tbody>
+              \${runs.map((r) => \`
+                <tr>
+                  <td class="mono">\${escapeHtml(r.id)}</td>
+                  <td class="mono">\${escapeHtml(r.agentVersion || "-")}</td>
+                  <td>\${escapeHtml(r.status)}</td>
+                  <td>\${r.metrics?.durationMs ? (r.metrics.durationMs / 1000).toFixed(2) + "s" : "-"}</td>
+                  <td>\${r.metrics?.toolCalls ?? 0}</td>
+                  <td>\${r.metrics?.inputTokens ?? 0}</td>
+                  <td class="muted">\${fmtDate(r.createdAt)}</td>
+                </tr>
+              \`).join("")}
+            </tbody>
+          </table>
+        \`;
+      } catch (e) { el.innerHTML = '<div style="color:var(--danger)">' + escapeHtml(e.message) + '</div>'; }
+    }
+
+    // ===== Debug SSE Chat =====
+    function appendDebugMsg(role, text) {
+      const box = document.getElementById("debugMessages");
+      const div = document.createElement("div");
+      div.className = "msg " + role;
+      div.textContent = text;
+      box.appendChild(div);
+      box.scrollTop = box.scrollHeight;
+      return div;
+    }
+
+    function resetDebugSession() {
+      debugSessionId = "";
+      document.getElementById("debugSessionId").textContent = "未创建";
+      document.getElementById("debugContextInfo").textContent = "";
+      document.getElementById("debugMessages").innerHTML =
+        '<div class="msg system">已重置会话，下一条消息将创建新的独立 Session。</div>';
+    }
+
+    function setDebugBusy(busy, statusText) {
+      debugSending = busy;
+      document.getElementById("debugSendBtn").disabled = busy;
+      document.getElementById("debugCancelBtn").classList.toggle("hidden", !busy);
+      document.getElementById("debugRunStatus").textContent = statusText || (busy ? "运行中" : "空闲");
+    }
+
+    function handleDebugKeydown(e) {
+      if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+        e.preventDefault();
+        sendDebugMessage();
+      }
+    }
+
+    async function inspectDebugContext() {
+      if (!debugSessionId) return toast("请先发送消息建立会话", true);
+      try {
+        const b = await api("/v1/sessions/" + encodeURIComponent(debugSessionId) + "/context");
+        const pct = Math.round((b.utilization || 0) * 100);
+        document.getElementById("debugContextInfo").textContent =
+          "上下文: " + b.inputTokens + " / " + b.safeInputTokens + " (" + pct + "%)";
+      } catch (e) { toast(e.message, true); }
+    }
+
+    async function compactDebugSession() {
+      if (!debugSessionId) return toast("请先发送消息建立会话", true);
+      try {
+        const res = await api("/v1/sessions/" + encodeURIComponent(debugSessionId) + "/compact", {
+          method: "POST",
+          body: JSON.stringify({}),
+        });
+        appendDebugMsg("system", "上下文压缩：" + res.outcome + "（" + res.beforeTokens + " -> " + res.afterTokens + " tokens）");
+        inspectDebugContext();
+      } catch (e) { toast(e.message, true); }
+    }
+
+    async function cancelDebugRun() {
+      if (!debugActiveRunId) return;
+      try {
+        await api("/v1/runs/" + encodeURIComponent(debugActiveRunId) + "/cancel", { method: "POST" });
+        toast("已发送停止信号");
+      } catch (e) { toast(e.message, true); }
+    }
+
+    async function sendDebugMessage() {
+      if (debugSending || !currentAgent) return;
+      const inputEl = document.getElementById("debugInput");
+      const prompt = inputEl.value.trim();
+      if (!prompt) return;
+
+      inputEl.value = "";
+      appendDebugMsg("user", prompt);
+      const assistantDiv = appendDebugMsg("assistant", "");
+      setDebugBusy(true, "执行中...");
+
+      const key = sessionStorage.getItem("ar_api_key") || "";
+      const headers = { "content-type": "application/json" };
+      if (key) headers["authorization"] = "Bearer " + key;
+
+      try {
+        const res = await fetch("/v1/agents/" + encodeURIComponent(currentAgent.id) + "/runs", {
+          method: "POST",
+          headers,
+          body: JSON.stringify({
+            sessionId: debugSessionId || undefined,
+            mode: "stream",
+            input: { prompt },
+          }),
+        });
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({}));
+          throw new Error(err?.error?.message || ("HTTP " + res.status));
+        }
+
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+        let accText = "";
+
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const frames = buffer.split("\\n\\n");
+          buffer = frames.pop() || "";
+
+          for (const frame of frames) {
+            const dataLine = frame.split("\\n").find((l) => l.startsWith("data:"));
+            if (!dataLine) continue;
+            const evt = JSON.parse(dataLine.slice(5).trim());
+            if (evt.runId) debugActiveRunId = evt.runId;
+            if (evt.sessionId && !debugSessionId) {
+              debugSessionId = evt.sessionId;
+              document.getElementById("debugSessionId").textContent = debugSessionId;
+            }
+            if (evt.type === "message.delta" && evt.data?.delta) {
+              accText += evt.data.delta;
+              assistantDiv.textContent = accText;
+              document.getElementById("debugMessages").scrollTop = document.getElementById("debugMessages").scrollHeight;
+            } else if (evt.type === "tool.start") {
+              appendDebugMsg("system", "调用工具: " + (evt.data?.toolName || "tool"));
+            } else if (evt.type === "context.compacting") {
+              appendDebugMsg("system", "触发自动上下文压缩...");
+            } else if (evt.type === "run.completed") {
+              if (!accText && evt.data?.outputText) assistantDiv.textContent = evt.data.outputText;
+              setDebugBusy(false, "已完成");
+              inspectDebugContext();
+            } else if (evt.type === "run.failed") {
+              assistantDiv.className = "msg error";
+              assistantDiv.textContent = "执行失败: " + (evt.data?.error?.message || "未知错误");
+              setDebugBusy(false, "失败");
+            } else if (evt.type === "run.cancelled") {
+              appendDebugMsg("system", "运行已取消");
+              setDebugBusy(false, "已取消");
+            }
+          }
+        }
+        if (debugSending) setDebugBusy(false, "空闲");
+      } catch (e) {
+        assistantDiv.className = "msg error";
+        assistantDiv.textContent = "请求失败: " + e.message;
+        setDebugBusy(false, "失败");
+      }
+    }
+
+    // ===== Create / Edit Agent Modal =====
+    async function ensureAssetCaches() {
+      const [ms, sk, mc] = await Promise.all([
+        api("/v1/models/settings"),
+        api("/v1/skills?includeDisabled=false"),
+        api("/v1/mcps"),
+      ]);
+      modelSettingsCache = ms;
+      skillsCache = sk.skills || [];
+      mcpsCache = mc.mcps || [];
+    }
+
+    function addEnvRow(k = "", v = "") {
+      const wrap = document.getElementById("agEnvRows");
+      const row = document.createElement("div");
+      row.className = "env-row";
+      row.innerHTML = \`
+        <input class="env-k" placeholder="KEY" value="\${escapeHtml(k)}" />
+        <input class="env-v" placeholder="VALUE" value="\${escapeHtml(v)}" />
+        <button type="button" class="sm danger" onclick="this.parentElement.remove()">删除</button>
+      \`;
+      wrap.appendChild(row);
+    }
+
+    function getProviderModelOptions(prov) {
+      if (!modelSettingsCache) return [];
+      const effectiveProv = prov || modelSettingsCache.defaultProvider;
+      const preset = (modelSettingsCache.presets || []).find((p) => p.provider === effectiveProv);
+      const saved = (modelSettingsCache.providers || {})[effectiveProv];
+      return Array.from(new Set([
+        ...(saved?.models || []),
+        saved?.defaultModel,
+        effectiveProv === modelSettingsCache.defaultProvider ? modelSettingsCache.defaultModelId : "",
+        ...(preset?.models || []),
+      ].filter(Boolean)));
+    }
+
+    let agModelOptionsCache = [];
+
+    function renderAgModelMenu(filterText) {
+      const menu = document.getElementById("agModelMenu");
+      const currentVal = document.getElementById("agModelId").value.trim();
+      const q = (filterText || "").trim().toLowerCase();
+      const filtered = q
+        ? agModelOptionsCache.filter((m) => m.toLowerCase().includes(q))
+        : agModelOptionsCache;
+
+      if (!filtered.length) {
+        menu.innerHTML = '<div class="combo-empty">无匹配模型（可直接回车使用当前输入）</div>';
+        return;
+      }
+      menu.innerHTML = filtered.slice(0, 200).map((m) =>
+        '<div class="combo-item' + (m === currentVal ? ' selected' : '') + '" data-model="' + escapeHtml(m) + '" onmousedown="selectAgModel(this.dataset.model)">' +
+        '<span class="mono">' + escapeHtml(m) + '</span>' +
+        (m === currentVal ? '<span style="color:var(--ok);font-size:11px;">✓</span>' : '') +
+        '</div>'
+      ).join("");
+    }
+
+    function openAgModelMenu(useFilter) {
+      const val = document.getElementById("agModelId").value.trim();
+      // When focusing/clicking with an existing value that isn't even in this provider's list (or exact match), show ALL options
+      const q = useFilter ? val : "";
+      renderAgModelMenu(q);
+      document.getElementById("agModelMenu").classList.remove("hidden");
+    }
+
+    function toggleAgModelMenu(e) {
+      e.stopPropagation();
+      const menu = document.getElementById("agModelMenu");
+      if (menu.classList.contains("hidden")) {
+        openAgModelMenu(false);
+        document.getElementById("agModelId").focus();
+      } else {
+        menu.classList.add("hidden");
+      }
+    }
+
+    function selectAgModel(modelId) {
+      document.getElementById("agModelId").value = modelId;
+      document.getElementById("agModelMenu").classList.add("hidden");
+    }
+
+    document.addEventListener("click", (e) => {
+      const wrap = document.getElementById("agModelCombo");
+      const menu = document.getElementById("agModelMenu");
+      if (wrap && menu && !wrap.contains(e.target)) {
+        menu.classList.add("hidden");
+      }
+    });
+
+    function onAgProviderChange(resetModelValue = false) {
+      const prov = document.getElementById("agProvider").value;
+      const modelInput = document.getElementById("agModelId");
+      const hintEl = document.getElementById("agProviderHint");
+      if (!modelSettingsCache) return;
+
+      const effectiveProv = prov || modelSettingsCache.defaultProvider;
+      const preset = (modelSettingsCache.presets || []).find((p) => p.provider === effectiveProv);
+      const saved = (modelSettingsCache.providers || {})[effectiveProv];
+      const options = getProviderModelOptions(prov);
+      agModelOptionsCache = options;
+
+      const suggested = saved?.defaultModel ||
+        (effectiveProv === modelSettingsCache.defaultProvider ? modelSettingsCache.defaultModelId : "") ||
+        preset?.defaultModel ||
+        options[0] || "";
+
+      if (resetModelValue || !modelInput.value.trim()) {
+        modelInput.value = prov ? suggested : "";
+      }
+      modelInput.placeholder = suggested ? ("留空默认：" + suggested) : "点击下拉选择或输入模型 ID";
+
+      if (!prov) {
+        hintEl.innerHTML = '<span style="color:var(--ok);">✓ 自动继承主平台默认连接 (' + escapeHtml(modelSettingsCache.defaultProvider || "-") + ' / ' + escapeHtml(modelSettingsCache.defaultModelId || "-") + ')</span>';
+      } else if (saved?.hasApiKey || (preset && !preset.requiresApiKey)) {
+        hintEl.innerHTML = '<span style="color:var(--ok);">✓ 自动复用主平台已配置密钥（可用模型 ' + options.length + ' 个）</span>';
+      } else {
+        hintEl.innerHTML = '<span style="color:var(--warn);">⚠ 该连接尚未在「模型连接」中配置密钥</span>';
+      }
+    }
+
+    async function openAgentModal(agentToEdit = null) {
+      try {
+        await ensureAssetCaches();
+      } catch (e) {
+        return toast("加载资产失败：" + e.message, true);
+      }
+
+      editingAgentId = agentToEdit ? agentToEdit.id : null;
+      document.getElementById("agentModalTitle").textContent = editingAgentId ? "编辑 Agent 配置" : "创建 Agent";
+      document.getElementById("agentModalSubmitBtn").textContent = editingAgentId ? "保存并发布新版本" : "创建 Agent";
+      document.getElementById("agChangeNoteWrap").classList.toggle("hidden", !editingAgentId);
+
+      // Populate providers: configured main connections first, then unconfigured presets
+      const presets = modelSettingsCache?.presets || [];
+      const savedProviders = modelSettingsCache?.providers || {};
+      const defProv = modelSettingsCache?.defaultProvider || "";
+      const configuredOpts = [];
+      const unconfiguredOpts = [];
+
+      for (const p of presets) {
+        const saved = savedProviders[p.provider];
+        const isDefault = p.provider === defProv;
+        const ready = Boolean(saved?.hasApiKey || !p.requiresApiKey);
+        const tag = (isDefault ? " ★默认" : "") + (saved?.hasApiKey ? " ✓已配Key" : (!p.requiresApiKey ? " 本地" : ""));
+        const optHtml = '<option value="' + escapeHtml(p.provider) + '">' + escapeHtml(p.label) + ' (' + escapeHtml(p.provider) + ')' + tag + '</option>';
+        if (ready || isDefault) configuredOpts.push(optHtml);
+        else unconfiguredOpts.push(optHtml);
+      }
+      for (const k of Object.keys(savedProviders)) {
+        if (presets.some((p) => p.provider === k)) continue;
+        const isDefault = k === defProv;
+        const saved = savedProviders[k];
+        const tag = (isDefault ? " ★默认" : "") + (saved?.hasApiKey ? " ✓已配Key" : "");
+        configuredOpts.push('<option value="' + escapeHtml(k) + '">自定义连接: ' + escapeHtml(k) + tag + '</option>');
+      }
+
+      const provSel = document.getElementById("agProvider");
+      provSel.innerHTML =
+        '<option value="">跟随平台默认 (' + escapeHtml(defProv || "未设置") + ')</option>' +
+        (configuredOpts.length ? '<optgroup label="主平台已配置连接">' + configuredOpts.join("") + '</optgroup>' : '') +
+        (unconfiguredOpts.length ? '<optgroup label="其他内置厂商">' + unconfiguredOpts.join("") + '</optgroup>' : '');
+
+      const cfg = agentToEdit?.config || {};
+      const res = cfg.resources || {};
+
+      document.getElementById("agName").value = agentToEdit?.name || "";
+      document.getElementById("agStatus").value = agentToEdit?.status || "healthy";
+      document.getElementById("agDesc").value = agentToEdit?.description || "";
+      provSel.value = cfg.modelProvider || "";
+      document.getElementById("agModelId").value = cfg.modelId || "";
+      onAgProviderChange(false);
+      document.getElementById("agThinking").value = cfg.thinkingLevel || "medium";
+      document.getElementById("agSystemPrompt").value = cfg.systemPrompt || "";
+      document.getElementById("agCpu").value = res.cpu || "1核";
+      document.getElementById("agMemoryMb").value = String(res.memoryMb || 2048);
+      document.getElementById("agMaxSessions").value = String(res.maxConcurrentSessions || 5);
+      document.getElementById("agSessionTtl").value = String(res.sessionTtlSec || 3600);
+      document.getElementById("agNetworkPolicy").value = res.networkPolicy || "none";
+      document.getElementById("agSandboxEnabled").checked = Boolean(res.sandboxEnabled);
+      document.getElementById("agChangeNote").value = "";
+
+      const selectedSkills = new Set(cfg.skillNames || []);
+      document.getElementById("agSkillsPicker").innerHTML = skillsCache.length
+        ? skillsCache.map((s) => '<label class="check-item"><input type="checkbox" value="' + escapeHtml(s.name) + '" ' + (selectedSkills.has(s.name) ? "checked" : "") + ' /> ' + escapeHtml(s.name) + '</label>').join("")
+        : '<span class="muted">暂无可用 Skill，请先在「Skill 管理」中安装</span>';
+
+      const selectedMcps = new Set(cfg.mcpServerIds || []);
+      document.getElementById("agMcpsPicker").innerHTML = mcpsCache.length
+        ? mcpsCache.map((m) => '<label class="check-item"><input type="checkbox" value="' + escapeHtml(m.id) + '" ' + (selectedMcps.has(m.id) ? "checked" : "") + ' /> ' + escapeHtml(m.id) + '</label>').join("")
+        : '<span class="muted">暂无已注册 MCP，请先在「工具管理」中配置</span>';
+
+      const envWrap = document.getElementById("agEnvRows");
+      envWrap.innerHTML = "";
+      const existingEnvKeys = cfg.envVarKeys || [];
+      if (existingEnvKeys.length) {
+        existingEnvKeys.forEach((k) => addEnvRow(k, cfg.envVars?.[k] || "••••••"));
+      }
+
+      document.getElementById("agentModalBackdrop").classList.remove("hidden");
+    }
+
+    function closeAgentModal() {
+      document.getElementById("agentModalBackdrop").classList.add("hidden");
+    }
+
+    async function submitAgentModal() {
+      const name = document.getElementById("agName").value.trim();
+      if (!name) return toast("请填写 Agent 名称", true);
+
+      const skillNames = Array.from(document.querySelectorAll("#agSkillsPicker input:checked")).map((i) => i.value);
+      const mcpServerIds = Array.from(document.querySelectorAll("#agMcpsPicker input:checked")).map((i) => i.value);
+
+      const envVars = {};
+      const currentEnvKeys = new Set();
+      document.querySelectorAll("#agEnvRows .env-row").forEach((row) => {
+        const k = row.querySelector(".env-k").value.trim();
+        const v = row.querySelector(".env-v").value;
+        if (k) {
+          envVars[k] = v;
+          currentEnvKeys.add(k);
+        }
+      });
+
+      const payload = {
+        spaceId: currentSpaceId,
+        name,
+        description: document.getElementById("agDesc").value.trim(),
+        status: document.getElementById("agStatus").value,
+        modelProvider: document.getElementById("agProvider").value || undefined,
+        modelId: document.getElementById("agModelId").value.trim() || undefined,
+        thinkingLevel: document.getElementById("agThinking").value,
+        systemPrompt: document.getElementById("agSystemPrompt").value,
+        skillNames,
+        mcpServerIds,
+        envVars,
+        resources: {
+          cpu: document.getElementById("agCpu").value,
+          memoryMb: Number(document.getElementById("agMemoryMb").value) || 2048,
+          maxConcurrentSessions: Number(document.getElementById("agMaxSessions").value) || 5,
+          sessionTtlSec: Number(document.getElementById("agSessionTtl").value) || 3600,
+          sandboxEnabled: document.getElementById("agSandboxEnabled").checked,
+          networkPolicy: document.getElementById("agNetworkPolicy").value,
+        },
+      };
+
+      try {
+        if (editingAgentId) {
+          const prevKeys = currentAgent?.config?.envVarKeys || [];
+          payload.clearEnvVarKeys = prevKeys.filter((k) => !currentEnvKeys.has(k));
+          payload.changeNote = document.getElementById("agChangeNote").value.trim() || "Updated configuration";
+          payload.publishNewVersion = true;
+          currentAgent = await api("/v1/admin/agents/" + encodeURIComponent(editingAgentId), {
+            method: "PUT",
+            body: JSON.stringify(payload),
+          });
+          closeAgentModal();
+          renderAgentDetailHeader();
+          renderAgentOverview();
+          loadAgentVersionsDropdown();
+          toast("Agent 已更新并发布新版本 " + currentAgent.activeVersion);
+        } else {
+          const created = await api("/v1/admin/agents", {
+            method: "POST",
+            body: JSON.stringify(payload),
+          });
+          closeAgentModal();
+          toast("Agent " + created.agent.name + " 创建成功");
+          await openAgentDetail(created.agent.id, "api");
+          document.getElementById("newApiKeyValue").textContent = created.apiKey;
+          document.getElementById("newApiKeyBanner").classList.remove("hidden");
+          renderApiSnippet(currentApiSnippetLang);
+        }
+      } catch (e) { toast(e.message, true); }
+    }
+
+    async function deleteCurrentAgent() {
+      if (!currentAgent) return;
+      if (!confirm("确定永久删除 Agent「" + currentAgent.name + "」？")) return;
+      try {
+        await api("/v1/admin/agents/" + encodeURIComponent(currentAgent.id), { method: "DELETE" });
+        currentAgent = null;
+        toast("Agent 已删除");
+        navigate("agents");
+      } catch (e) { toast(e.message, true); }
+    }
+
+    // ===== Global Sessions =====
+    async function loadGlobalSessions() {
+      const el = document.getElementById("globalSessionsTable");
+      try {
+        const data = await api("/v1/sessions?spaceId=" + encodeURIComponent(currentSpaceId) + "&limit=100");
+        const list = data.sessions || [];
+        if (!list.length) { el.innerHTML = '<div class="muted">当前空间暂无会话</div>'; return; }
+        el.innerHTML = \`
+          <table>
+            <thead><tr><th>Session ID</th><th>所属 Agent</th><th>版本</th><th>运行次数</th><th>Input Tokens</th><th>更新时间</th><th>操作</th></tr></thead>
+            <tbody>
+              \${list.map((s) => \`
+                <tr>
+                  <td class="mono">\${escapeHtml(s.id)}</td>
+                  <td class="mono">\${escapeHtml(s.agentId || "独立会话")}</td>
+                  <td class="mono">\${escapeHtml(s.agentVersion || "-")}</td>
+                  <td>\${s.stats?.runCount ?? 0}</td>
+                  <td>\${s.stats?.totalInputTokens ?? 0}</td>
+                  <td class="muted">\${fmtDate(s.updatedAt)}</td>
+                  <td><button class="sm danger" onclick="deleteSessionById('\${escapeHtml(s.id)}', false)">删除</button></td>
+                </tr>
+              \`).join("")}
+            </tbody>
+          </table>
+        \`;
+      } catch (e) { el.innerHTML = '<div style="color:var(--danger)">' + escapeHtml(e.message) + '</div>'; }
+    }
+
+    // ===== Asset Registry: Models =====
+    let customFetchedModels = [];
+
     async function loadModels() {
       const container = document.getElementById("presetsContainer");
+      const customListEl = document.getElementById("customProvidersList");
       try {
         const data = await api("/v1/models/settings");
         modelSettingsCache = data;
-
-        const defText = (data.defaultProvider || "-") + " / " + (data.defaultModelId || "-");
-        document.getElementById("currentDefaultLabel").textContent = defText;
-        document.getElementById("activeModelSummary").textContent = "当前默认：" + defText;
+        document.getElementById("currentDefaultLabel").textContent =
+          (data.defaultProvider || "-") + " / " + (data.defaultModelId || "-");
 
         const presets = data.presets || [];
         const savedMap = data.providers || {};
-
         container.innerHTML = presets.map((p) => {
           const saved = savedMap[p.provider] || {};
           const isDefault = data.defaultProvider === p.provider;
           const activeModel = saved.defaultModel || (isDefault ? data.defaultModelId : p.defaultModel);
-          const modelOptions = Array.from(new Set([activeModel, ...p.models].filter(Boolean)));
+          const modelOptions = Array.from(new Set([...(saved.models || []), activeModel, ...p.models].filter(Boolean)));
           const statusParts = [];
-          if (isDefault) statusParts.push('<span class="state-accent">当前默认</span>');
-          if (!p.requiresApiKey) statusParts.push('<span class="state-ok">无需密钥</span>');
-          else if (saved.hasApiKey) statusParts.push('<span class="state-ok">已配置密钥</span>');
+          if (isDefault) statusParts.push('<span style="color:var(--accent);font-weight:600;">当前默认</span>');
+          if (!p.requiresApiKey) statusParts.push('<span style="color:var(--ok);">无需密钥</span>');
+          else if (saved.hasApiKey) statusParts.push('<span style="color:var(--ok);">已配置密钥</span>');
           else statusParts.push('<span>未配置密钥</span>');
+          if (saved.models?.length) statusParts.push('<span>已拉取 ' + saved.models.length + ' 个模型</span>');
 
           return \`
             <div class="preset-row">
-              <div class="preset-info">
+              <div>
                 <strong>\${escapeHtml(p.label)}</strong>
-                <div class="preset-sub">\${statusParts.join(" · ")} · \${Math.round(p.contextWindow / 1000)}k 上下文</div>
+                <div class="muted">\${statusParts.join(" · ")} · \${Math.round(p.contextWindow / 1000)}k</div>
               </div>
-              <select id="preset-model-\${escapeHtml(p.provider)}">
-                \${modelOptions.map((m) => \`<option value="\${escapeHtml(m)}" \${m === activeModel ? "selected" : ""}>\${escapeHtml(m)}</option>\`).join("")}
-              </select>
-              <input id="preset-key-\${escapeHtml(p.provider)}" type="password" placeholder="\${!p.requiresApiKey ? "本地运行无需 API Key" : (saved.hasApiKey ? "已保存密钥（留空保持不变）" : "粘贴 API Key")}" \${!p.requiresApiKey ? "disabled" : ""} />
-              <div class="preset-actions">
-                <button class="primary" onclick="savePreset('\${escapeHtml(p.provider)}', true)">保存并设为默认</button>
-                <button class="secondary" onclick="savePreset('\${escapeHtml(p.provider)}', false)">保存</button>
+              <div>
+                <input id="preset-model-\${escapeHtml(p.provider)}" list="preset-dl-\${escapeHtml(p.provider)}" value="\${escapeHtml(activeModel || "")}" placeholder="选择或输入模型 ID" style="width:100%;" />
+                <datalist id="preset-dl-\${escapeHtml(p.provider)}">
+                  \${modelOptions.map((m) => '<option value="' + escapeHtml(m) + '"></option>').join("")}
+                </datalist>
+              </div>
+              <input id="preset-key-\${escapeHtml(p.provider)}" type="password" placeholder="\${!p.requiresApiKey ? "无需 API Key" : (saved.hasApiKey ? "已保存（留空不变）" : "粘贴 API Key")}" \${!p.requiresApiKey ? "disabled" : ""} />
+              <div style="display:flex;gap:6px;">
+                <button class="sm" id="preset-fetch-\${escapeHtml(p.provider)}" onclick="fetchPresetModels('\${escapeHtml(p.provider)}')">↻ 拉取模型</button>
+                <button class="sm primary" onclick="savePreset('\${escapeHtml(p.provider)}', true)">设为默认</button>
+                <button class="sm" onclick="savePreset('\${escapeHtml(p.provider)}', false)">保存</button>
               </div>
             </div>
           \`;
         }).join("");
 
-        // Populate chat quick-switch dropdown
-        const chatSel = document.getElementById("chatProviderSelect");
-        const prevVal = chatSel.value;
-        const customKeys = Object.keys(savedMap).filter((k) => !presets.some((p) => p.provider === k));
-        chatSel.innerHTML = '<option value="">跟随默认模型</option>' +
-          presets.map((p) => \`<option value="\${escapeHtml(p.provider)}">\${escapeHtml(p.label)} (\${escapeHtml(p.provider)})</option>\`).join("") +
-          customKeys.map((k) => \`<option value="\${escapeHtml(k)}">自定义 (\${escapeHtml(k)})</option>\`).join("");
-        chatSel.value = prevVal;
+        // Render saved custom providers
+        const customEntries = Object.entries(savedMap).filter(([k]) => !presets.some((p) => p.provider === k));
+        if (customEntries.length) {
+          customListEl.innerHTML = '<div style="font-size:12.5px;font-weight:600;color:var(--muted);margin-bottom:6px;">已保存的自定义模型连接</div>' +
+            customEntries.map(([k, s]) => \`
+              <div class="flat-row">
+                <div>
+                  <strong>\${escapeHtml(k)}</strong>
+                  \${data.defaultProvider === k ? '<span class="badge badge-healthy" style="margin-left:6px;">当前默认</span>' : ''}
+                  <div class="muted">\${escapeHtml(s.baseUrl || "-")} · 默认模型：\${escapeHtml(s.defaultModel || "-")} · 已同步 \${(s.models || []).length} 个模型</div>
+                </div>
+                <div style="display:flex;gap:6px;">
+                  <button class="sm" onclick="fetchSavedCustomModels('\${escapeHtml(k)}')">↻ 拉取模型</button>
+                  <button class="sm" onclick="fillCustomProvider('\${escapeHtml(k)}')">编辑</button>
+                </div>
+              </div>
+            \`).join("");
+        } else {
+          customListEl.innerHTML = "";
+        }
+      } catch (e) { container.innerHTML = '<div style="color:var(--danger)">' + escapeHtml(e.message) + '</div>'; }
+    }
+
+    async function fetchPresetModels(provider) {
+      const btn = document.getElementById("preset-fetch-" + provider);
+      const preset = (modelSettingsCache?.presets || []).find((p) => p.provider === provider);
+      const keyInput = document.getElementById("preset-key-" + provider);
+      const apiKey = keyInput ? keyInput.value.trim() : "";
+      if (btn) { btn.disabled = true; btn.textContent = "拉取中..."; }
+      try {
+        const res = await api("/v1/models/catalog", {
+          method: "POST",
+          body: JSON.stringify({
+            provider,
+            baseUrl: preset?.baseUrl,
+            apiKey: apiKey || undefined,
+            persist: true,
+          }),
+        });
+        toast("已从 " + provider + " 拉取 " + (res.models?.length || 0) + " 个可用模型");
+        await loadModels();
       } catch (e) {
-        container.innerHTML = '<div class="state-err" style="padding:12px 0">' + escapeHtml(e.message) + '</div>';
+        toast(e.message, true);
+      } finally {
+        if (btn) { btn.disabled = false; btn.textContent = "↻ 拉取模型"; }
       }
     }
 
-    function syncChatModelPlaceholder() {
-      const prov = document.getElementById("chatProviderSelect").value;
-      const input = document.getElementById("chatModelInput");
-      if (!prov || !modelSettingsCache) {
-        input.placeholder = "模型 ID（留空跟随默认）";
-        return;
+    async function fetchCustomProviderModels() {
+      const provider = document.getElementById("provKey").value.trim() || "openai-compatible";
+      const baseUrl = document.getElementById("provBaseUrl").value.trim();
+      const apiKey = document.getElementById("provApiKey").value.trim();
+      if (!baseUrl) return toast("请先填写 Base URL", true);
+      const statusEl = document.getElementById("customCatalogStatus");
+      statusEl.textContent = "正在从 " + baseUrl + " 拉取模型列表...";
+      try {
+        const res = await api("/v1/models/catalog", {
+          method: "POST",
+          body: JSON.stringify({ provider, baseUrl, apiKey: apiKey || undefined, persist: false }),
+        });
+        customFetchedModels = (res.models || []).map((m) => m.id);
+        document.getElementById("customModelsDatalist").innerHTML =
+          customFetchedModels.map((m) => '<option value="' + escapeHtml(m) + '"></option>').join("");
+        if (!document.getElementById("provModel").value.trim() && customFetchedModels[0]) {
+          document.getElementById("provModel").value = customFetchedModels[0];
+        }
+        statusEl.innerHTML = '<span style="color:var(--ok);">✓ 已拉取 ' + customFetchedModels.length + ' 个模型，请在上方「模型 ID」下拉选择或直接输入</span>';
+        toast("成功拉取 " + customFetchedModels.length + " 个模型");
+      } catch (e) {
+        statusEl.innerHTML = '<span style="color:var(--danger);">拉取失败：' + escapeHtml(e.message) + '</span>';
+        toast(e.message, true);
       }
-      const preset = (modelSettingsCache.presets || []).find((p) => p.provider === prov);
-      const saved = (modelSettingsCache.providers || {})[prov];
-      const suggested = saved?.defaultModel || preset?.defaultModel || "";
-      input.placeholder = suggested ? ("留空使用 " + suggested) : "模型 ID";
+    }
+
+    async function fetchSavedCustomModels(key) {
+      try {
+        const res = await api("/v1/models/catalog", {
+          method: "POST",
+          body: JSON.stringify({ provider: key, persist: true }),
+        });
+        toast("已为 " + key + " 拉取并同步 " + (res.models?.length || 0) + " 个模型");
+        await loadModels();
+      } catch (e) { toast(e.message, true); }
+    }
+
+    function fillCustomProvider(key) {
+      const s = modelSettingsCache?.providers?.[key];
+      if (!s) return;
+      document.getElementById("provKey").value = key;
+      document.getElementById("provBaseUrl").value = s.baseUrl || "";
+      document.getElementById("provModel").value = s.defaultModel || "";
+      document.getElementById("provCtx").value = s.contextWindow || "";
+      document.getElementById("provMaxOut").value = s.maxOutputTokens || "";
+      customFetchedModels = s.models || [];
+      document.getElementById("customModelsDatalist").innerHTML =
+        customFetchedModels.map((m) => '<option value="' + escapeHtml(m) + '"></option>').join("");
     }
 
     async function savePreset(provider, makeDefault) {
-      const presets = modelSettingsCache?.presets || [];
-      const preset = presets.find((p) => p.provider === provider);
-      const modelId = document.getElementById("preset-model-" + provider)?.value || preset?.defaultModel || "";
+      const preset = (modelSettingsCache?.presets || []).find((p) => p.provider === provider);
+      const saved = modelSettingsCache?.providers?.[provider];
+      const modelId = document.getElementById("preset-model-" + provider)?.value.trim() || preset?.defaultModel || "";
       const keyInput = document.getElementById("preset-key-" + provider);
       const apiKey = keyInput ? keyInput.value.trim() : "";
-
-      const body = {
-        providers: {
-          [provider]: {
-            provider,
-            defaultModel: modelId,
-            baseUrl: preset?.baseUrl,
-            contextWindow: preset?.contextWindow,
-            maxOutputTokens: preset?.maxOutputTokens,
-            ...(apiKey ? { apiKey } : {}),
-          },
-        },
-        ...(makeDefault ? { defaultProvider: provider, defaultModelId: modelId } : {}),
-      };
-
+      const mergedModels = Array.from(new Set([...(saved?.models || []), modelId].filter(Boolean)));
       try {
-        await api("/v1/models/settings", { method: "PUT", body: JSON.stringify(body) });
+        await api("/v1/models/settings", {
+          method: "PUT",
+          body: JSON.stringify({
+            providers: {
+              [provider]: {
+                provider,
+                defaultModel: modelId,
+                models: mergedModels,
+                baseUrl: preset?.baseUrl,
+                contextWindow: preset?.contextWindow,
+                maxOutputTokens: preset?.maxOutputTokens,
+                ...(apiKey ? { apiKey } : {}),
+              },
+            },
+            ...(makeDefault ? { defaultProvider: provider, defaultModelId: modelId } : {}),
+          }),
+        });
         if (keyInput) keyInput.value = "";
-        toast(makeDefault ? (provider + " / " + modelId + " 已设为默认模型") : (provider + " 配置已保存"));
+        toast(makeDefault ? (provider + " / " + modelId + " 已设为默认") : (provider + " 已保存"));
         loadModels();
       } catch (e) { toast(e.message, true); }
     }
@@ -940,13 +2810,9 @@ export const ADMIN_UI_HTML = `<!doctype html>
       const modelId = document.getElementById("provModel").value.trim();
       const baseUrl = document.getElementById("provBaseUrl").value.trim();
       const apiKey = document.getElementById("provApiKey").value.trim();
-      const contextWindow = Number(document.getElementById("provCtx").value) || undefined;
-      const maxOutputTokens = Number(document.getElementById("provMaxOut").value) || undefined;
-
-      if (!modelId || !baseUrl) {
-        return toast("请填写模型 ID 和 Base URL", true);
-      }
-
+      if (!modelId || !baseUrl) return toast("请填写模型 ID 和 Base URL", true);
+      const prevModels = modelSettingsCache?.providers?.[key]?.models || [];
+      const mergedModels = Array.from(new Set([...customFetchedModels, ...prevModels, modelId].filter(Boolean)));
       try {
         await api("/v1/models/settings", {
           method: "PUT",
@@ -955,63 +2821,302 @@ export const ADMIN_UI_HTML = `<!doctype html>
               [key]: {
                 provider: key,
                 defaultModel: modelId,
+                models: mergedModels,
                 baseUrl,
                 ...(apiKey ? { apiKey } : {}),
-                contextWindow,
-                maxOutputTokens,
+                contextWindow: Number(document.getElementById("provCtx").value) || undefined,
+                maxOutputTokens: Number(document.getElementById("provMaxOut").value) || undefined,
               },
             },
             ...(makeDefault ? { defaultProvider: key, defaultModelId: modelId } : {}),
           }),
         });
         document.getElementById("provApiKey").value = "";
-        toast("自定义网关 " + key + " 已保存");
+        toast("自定义模型连接已保存");
         loadModels();
       } catch (e) { toast(e.message, true); }
     }
 
+    // ===== Asset Registry: MCPs =====
+    function switchMcpMode(mode) {
+      const isJson = mode === "json";
+      document.getElementById("mcpFormPanel").classList.toggle("hidden", isJson);
+      document.getElementById("mcpJsonPanel").classList.toggle("hidden", !isJson);
+      document.getElementById("mcpModeFormBtn").classList.toggle("primary", !isJson);
+      document.getElementById("mcpModeJsonBtn").classList.toggle("primary", isJson);
+    }
+
+    function insertMcpJsonExample() {
+      const example = {
+        mcpServers: {
+          "my-http-mcp": {
+            transport: "http",
+            url: "https://mcp.example.com/mcp",
+            headers: { Authorization: "Bearer your-token" },
+            exposure: "immediate",
+            description: "Streamable HTTP MCP 示例",
+          },
+          "my-sse-mcp": {
+            transport: "sse",
+            url: "https://mcp.example.com/sse",
+            description: "SSE MCP 示例",
+          },
+        },
+      };
+      document.getElementById("mcpJsonInput").value = JSON.stringify(example, null, 2);
+    }
+
+    function formatMcpJson() {
+      const el = document.getElementById("mcpJsonInput");
+      const raw = el.value.trim();
+      if (!raw) return;
+      try {
+        el.value = JSON.stringify(JSON.parse(raw), null, 2);
+        toast("JSON 已格式化");
+      } catch (e) {
+        toast("JSON 语法错误：" + e.message, true);
+      }
+    }
+
+    function normalizeMcpEntry(id, raw) {
+      if (!raw || typeof raw !== "object") {
+        throw new Error("MCP 配置项无效：" + id);
+      }
+      const url = raw.url || raw.serverUrl || raw.baseUrl || undefined;
+      const command = raw.command || undefined;
+      const rawType = String(raw.transport || raw.type || "").trim().toLowerCase();
+      let transport = "http";
+      if (rawType === "stdio" || (!rawType && command)) {
+        transport = "stdio";
+      } else if (rawType === "sse" || (!rawType && typeof url === "string" && url.toLowerCase().split("?")[0].endsWith("/sse"))) {
+        transport = "sse";
+      } else {
+        transport = "http";
+      }
+      return {
+        id: String(id || raw.id || raw.name || "").trim(),
+        transport,
+        url: transport !== "stdio" ? url : undefined,
+        command: transport === "stdio" ? command : undefined,
+        args: transport === "stdio" && Array.isArray(raw.args) ? raw.args.map(String) : undefined,
+        env: raw.env && typeof raw.env === "object" ? raw.env : undefined,
+        headers: raw.headers && typeof raw.headers === "object" ? raw.headers : undefined,
+        timeoutMs: typeof raw.timeoutMs === "number" ? raw.timeoutMs : undefined,
+        enabled: raw.enabled !== false,
+        exposure: raw.exposure === "deferred" ? "deferred" : "immediate",
+        description: typeof raw.description === "string" ? raw.description : undefined,
+      };
+    }
+
+    function parseMcpJsonPayload(parsed) {
+      const items = [];
+      if (Array.isArray(parsed)) {
+        for (const entry of parsed) {
+          items.push(normalizeMcpEntry(entry?.id || entry?.name, entry));
+        }
+      } else if (parsed && typeof parsed === "object") {
+        if (parsed.mcpServers && typeof parsed.mcpServers === "object" && !Array.isArray(parsed.mcpServers)) {
+          for (const [k, v] of Object.entries(parsed.mcpServers)) {
+            items.push(normalizeMcpEntry(k, v));
+          }
+        } else if (parsed.id || parsed.url || parsed.serverUrl || parsed.command) {
+          items.push(normalizeMcpEntry(parsed.id || parsed.name, parsed));
+        } else {
+          for (const [k, v] of Object.entries(parsed)) {
+            if (v && typeof v === "object") {
+              items.push(normalizeMcpEntry(k, v));
+            }
+          }
+        }
+      }
+      if (!items.length) throw new Error("未在 JSON 中解析到任何 MCP 配置");
+      for (const item of items) {
+        if (!item.id) throw new Error("每个 MCP 配置都必须包含 id（或作为 mcpServers 的 key）");
+        if (item.transport !== "stdio" && !item.url) {
+          throw new Error("MCP「" + item.id + "」缺少 url 字段");
+        }
+        if (item.transport === "stdio" && !item.command) {
+          throw new Error("Stdio MCP「" + item.id + "」缺少 command 字段");
+        }
+      }
+      return items;
+    }
+
+    async function saveMcpFromJson() {
+      const raw = document.getElementById("mcpJsonInput").value.trim();
+      if (!raw) return toast("请先粘贴 MCP JSON 配置", true);
+      let parsed;
+      try {
+        parsed = JSON.parse(raw);
+      } catch (e) {
+        return toast("JSON 格式错误：" + e.message, true);
+      }
+      let items;
+      try {
+        items = parseMcpJsonPayload(parsed);
+      } catch (e) {
+        return toast(e.message, true);
+      }
+      try {
+        for (const item of items) {
+          const { id, ...body } = item;
+          await api("/v1/mcps/" + encodeURIComponent(id), {
+            method: "PUT",
+            body: JSON.stringify(body),
+          });
+        }
+        toast("已成功保存 " + items.length + " 个 MCP 服务：" + items.map((i) => i.id).join(", "));
+        loadMcps();
+      } catch (e) {
+        toast("保存失败：" + e.message, true);
+      }
+    }
+
+    function editMcpItem(id) {
+      const m = mcpsCache.find((item) => item.id === id);
+      if (!m) return;
+      document.getElementById("mcpId").value = m.id;
+      document.getElementById("mcpTransport").value = m.transport || "http";
+      toggleMcpFields();
+      document.getElementById("mcpUrl").value = m.url || "";
+      document.getElementById("mcpCmd").value = m.command || "";
+      document.getElementById("mcpArgs").value = m.args ? JSON.stringify(m.args) : "";
+      document.getElementById("mcpExposure").value = m.exposure || "immediate";
+      document.getElementById("mcpDesc").value = m.description || "";
+      document.getElementById("mcpHeaders").value = "";
+
+      const jsonObj = {
+        mcpServers: {
+          [m.id]: {
+            transport: m.transport || "http",
+            ...(m.url ? { url: m.url } : {}),
+            ...(m.command ? { command: m.command } : {}),
+            ...(m.args ? { args: m.args } : {}),
+            exposure: m.exposure || "immediate",
+            ...(m.description ? { description: m.description } : {}),
+          },
+        },
+      };
+      document.getElementById("mcpJsonInput").value = JSON.stringify(jsonObj, null, 2);
+      document.getElementById("workspace").scrollTo({ top: 0, behavior: "smooth" });
+    }
+
+    function toggleMcpFields() {
+      const isStdio = document.getElementById("mcpTransport").value === "stdio";
+      document.getElementById("mcpUrlWrap").classList.toggle("hidden", isStdio);
+      document.getElementById("mcpCmdWrap").classList.toggle("hidden", !isStdio);
+      document.getElementById("mcpArgsWrap").classList.toggle("hidden", !isStdio);
+    }
+
+    async function loadBuiltinMcps() {
+      const container = document.getElementById("builtinMcpsGrid");
+      if (!container) return;
+      try {
+        const data = await api("/v1/mcps/builtins");
+        const list = data.builtins || [];
+        container.innerHTML = list.map((b) => \`
+          <div style="border:1px solid var(--border);border-radius:10px;padding:14px 16px;background:#fafafa;">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+              <div>
+                <strong style="font-size:14.5px;">\${escapeHtml(b.name)}</strong>
+                <span class="muted mono" style="margin-left:6px;">\${escapeHtml(b.id)}</span>
+              </div>
+              \${b.configured
+                ? '<span class="badge badge-healthy">✓ 已启用</span>'
+                : (b.installed ? '<span class="badge badge-stopped">未配置</span>' : '<span class="badge badge-error">未安装</span>')}
+            </div>
+            <div class="muted" style="margin-bottom:12px;">\${escapeHtml(b.description)}</div>
+            <div style="display:flex;flex-direction:column;gap:8px;margin-bottom:12px;">
+              \${b.fields.map((f) => \`
+                <div class="field">
+                  <label>\${escapeHtml(f.label)}</label>
+                  <input
+                    id="bmcp-\${escapeHtml(b.id)}-\${escapeHtml(f.key)}"
+                    type="\${f.secret ? "password" : "text"}"
+                    value="\${f.secret ? "" : escapeHtml(b.values?.[f.key] || "")}"
+                    placeholder="\${f.secret && b.hasSecret ? "已保存密钥（留空保持不变）" : escapeHtml(f.placeholder)}"
+                  />
+                </div>
+              \`).join("")}
+            </div>
+            <div style="display:flex;gap:8px;align-items:center;">
+              <button class="sm primary" data-bmcp-id="\${escapeHtml(b.id)}" onclick="saveBuiltinMcp(this.dataset.bmcpId)">保存并启用</button>
+              \${b.configured ? '<button class="sm" data-bmcp-id="' + escapeHtml(b.id) + '" onclick="probeBuiltinMcp(this.dataset.bmcpId)">探活测试</button>' : ''}
+              <span class="muted" id="bmcp-probe-\${escapeHtml(b.id)}"></span>
+            </div>
+          </div>
+        \`).join("");
+      } catch (e) {
+        container.innerHTML = '<div style="color:var(--danger)">' + escapeHtml(e.message) + '</div>';
+      }
+    }
+
+    async function saveBuiltinMcp(id) {
+      const inputs = document.querySelectorAll('[id^="bmcp-' + id + '-"]');
+      const payload = {};
+      inputs.forEach((el) => {
+        const key = el.id.slice(("bmcp-" + id + "-").length);
+        payload[key] = el.value.trim();
+      });
+      try {
+        await api("/v1/mcps/builtins/" + encodeURIComponent(id), {
+          method: "PUT",
+          body: JSON.stringify(payload),
+        });
+        toast("内置 " + id + " MCP 已保存并启用");
+        await loadMcps();
+      } catch (e) {
+        toast(e.message, true);
+      }
+    }
+
+    async function probeBuiltinMcp(id) {
+      const el = document.getElementById("bmcp-probe-" + id);
+      if (el) el.textContent = "探活中...";
+      try {
+        const res = await api("/v1/mcps/" + encodeURIComponent(id) + "/health", { method: "POST" });
+        if (el) el.innerHTML = '<span style="color:var(--ok);">在线（' + res.toolCount + ' 个工具）</span>';
+        toast(id + " 探活成功：" + res.toolCount + " 个工具");
+      } catch (e) {
+        if (el) el.innerHTML = '<span style="color:var(--danger);">失败：' + escapeHtml(e.message) + '</span>';
+      }
+    }
+
     async function loadMcps() {
+      loadBuiltinMcps();
       const container = document.getElementById("mcpsList");
       try {
         const data = await api("/v1/mcps");
         const list = data.mcps || [];
-        if (!list.length) {
-          container.innerHTML = '<div class="muted">暂无已注册 MCP Server</div>';
-        } else {
-          container.innerHTML = list.map((m) => \`
-            <div class="flat-row">
-              <div>
-                <strong>\${escapeHtml(m.id)}</strong>
-                <div class="muted">\${escapeHtml(m.transport)} · \${escapeHtml(m.exposure || "immediate")} · \${escapeHtml(m.url || m.command || "")} \${m.description ? "· " + escapeHtml(m.description) : ""}</div>
-                <div class="muted" id="mcp-probe-\${escapeHtml(m.id)}">Headers: \${(m.headerKeys || []).join(", ") || "无"}</div>
-              </div>
-              <div class="actions" style="margin-top:0">
-                <button class="secondary" onclick="probeMcp('\${escapeHtml(m.id)}')">探活</button>
-                <button class="danger" onclick="deleteMcp('\${escapeHtml(m.id)}')">删除</button>
-              </div>
+        mcpsCache = list;
+        if (!list.length) { container.innerHTML = '<div class="muted">暂无已注册 MCP Server</div>'; return; }
+        container.innerHTML = list.map((m) => \`
+          <div class="flat-row">
+            <div>
+              <strong>\${escapeHtml(m.id)}</strong>
+              <span class="badge-tag" style="margin-left:6px;">\${escapeHtml(m.transport)}</span>
+              <div class="muted" style="margin-top:3px;">\${escapeHtml(m.url || m.command || "")} \${m.description ? "· " + escapeHtml(m.description) : ""}</div>
+              <div class="muted" id="mcp-probe-\${escapeHtml(m.id)}">Headers: \${(m.headerKeys || []).join(", ") || "无"}</div>
             </div>
-          \`).join("");
-        }
-        renderChatMcps(list);
-      } catch (e) {
-        container.innerHTML = '<div class="state-err">' + escapeHtml(e.message) + '</div>';
-      }
+            <div style="display:flex;gap:8px;">
+              <button class="sm" data-mcp-id="\${escapeHtml(m.id)}" onclick="editMcpItem(this.dataset.mcpId)">编辑</button>
+              <button class="sm" data-mcp-id="\${escapeHtml(m.id)}" onclick="probeMcp(this.dataset.mcpId)">探活</button>
+              <button class="sm danger" data-mcp-id="\${escapeHtml(m.id)}" onclick="deleteMcp(this.dataset.mcpId)">删除</button>
+            </div>
+          </div>
+        \`).join("");
+      } catch (e) { container.innerHTML = '<div style="color:var(--danger)">' + escapeHtml(e.message) + '</div>'; }
     }
 
     async function saveMcp() {
       const id = document.getElementById("mcpId").value.trim();
       if (!id) return toast("请填写 MCP 标识", true);
       const transport = document.getElementById("mcpTransport").value;
-      let headers;
+      let headers, args;
       const rawHeaders = document.getElementById("mcpHeaders").value.trim();
-      if (rawHeaders) {
-        try { headers = JSON.parse(rawHeaders); } catch { return toast("Headers 不是合法 JSON", true); }
-      }
-      let args;
+      if (rawHeaders) { try { headers = JSON.parse(rawHeaders); } catch { return toast("Headers JSON 无效", true); } }
       const rawArgs = document.getElementById("mcpArgs").value.trim();
-      if (rawArgs) {
-        try { args = JSON.parse(rawArgs); } catch { return toast("Args 不是合法 JSON 数组", true); }
-      }
+      if (rawArgs) { try { args = JSON.parse(rawArgs); } catch { return toast("Args JSON 无效", true); } }
       try {
         await api("/v1/mcps/" + encodeURIComponent(id), {
           method: "PUT",
@@ -1035,9 +3140,9 @@ export const ADMIN_UI_HTML = `<!doctype html>
       if (el) el.textContent = "探活中...";
       try {
         const res = await api("/v1/mcps/" + encodeURIComponent(id) + "/health", { method: "POST" });
-        if (el) el.innerHTML = '<span class="state-ok">在线（' + res.toolCount + ' 个工具）：' + escapeHtml((res.tools || []).join(", ")) + '</span>';
+        if (el) el.innerHTML = '<span style="color:var(--ok);">在线（' + res.toolCount + ' 个工具）：' + escapeHtml((res.tools || []).join(", ")) + '</span>';
       } catch (e) {
-        if (el) el.innerHTML = '<span class="state-err">探活失败：' + escapeHtml(e.message) + '</span>';
+        if (el) el.innerHTML = '<span style="color:var(--danger);">探活失败：' + escapeHtml(e.message) + '</span>';
       }
     }
 
@@ -1049,33 +3154,31 @@ export const ADMIN_UI_HTML = `<!doctype html>
       } catch (e) { toast(e.message, true); }
     }
 
+    // ===== Asset Registry: Skills =====
+    let pendingSkillFiles = [];
+
     async function loadSkills() {
       const container = document.getElementById("skillsList");
       try {
         const data = await api("/v1/skills?includeDisabled=true");
         const list = data.skills || [];
-        if (!list.length) {
-          container.innerHTML = '<div class="muted">暂无已加载技能</div>';
-        } else {
-          container.innerHTML = list.map((s) => \`
-            <div class="flat-row">
-              <div>
-                <strong>\${escapeHtml(s.name)}</strong>
-                <span class="muted" style="margin-left:8px">\${s.disabled ? "已禁用" : "已启用"}</span>
-                <div class="muted">\${escapeHtml(s.description || "无描述")}</div>
-                <div class="muted">标签：\${escapeHtml((s.tags || []).join(", ") || "无")} · 路径：<code>\${escapeHtml(s.filePath)}</code></div>
-              </div>
-              <div class="actions" style="margin-top:0">
-                <button class="secondary" onclick="editSkill('\${escapeHtml(s.name)}')">编辑</button>
-                <button class="danger" onclick="deleteSkill('\${escapeHtml(s.name)}')">删除</button>
-              </div>
+        skillsCache = list.filter((s) => !s.disabled);
+        if (!list.length) { container.innerHTML = '<div class="muted">暂无已加载技能</div>'; return; }
+        container.innerHTML = list.map((s) => \`
+          <div class="flat-row">
+            <div>
+              <strong>\${escapeHtml(s.name)}</strong>
+              <span class="badge-tag" style="margin-left:6px;">\${s.disabled ? "已禁用" : "已启用"}</span>
+              <div class="muted" style="margin-top:3px;">\${escapeHtml(s.description || "无描述")}</div>
+              <div class="muted">标签：\${escapeHtml((s.tags || []).join(", ") || "无")} · 路径：<code>\${escapeHtml(s.filePath)}</code></div>
             </div>
-          \`).join("");
-        }
-        renderChatSkills(list.filter((s) => !s.disabled));
-      } catch (e) {
-        container.innerHTML = '<div class="state-err">' + escapeHtml(e.message) + '</div>';
-      }
+            <div style="display:flex;gap:8px;">
+              <button class="sm" onclick="editSkill('\${escapeHtml(s.name)}')">编辑</button>
+              <button class="sm danger" onclick="deleteSkill('\${escapeHtml(s.name)}')">删除</button>
+            </div>
+          </div>
+        \`).join("");
+      } catch (e) { container.innerHTML = '<div style="color:var(--danger)">' + escapeHtml(e.message) + '</div>'; }
     }
 
     async function editSkill(name) {
@@ -1086,7 +3189,7 @@ export const ADMIN_UI_HTML = `<!doctype html>
         document.getElementById("skillTags").value = (doc.tags || []).join(", ");
         document.getElementById("skillBody").value = doc.body || "";
         document.getElementById("skillDisabled").checked = Boolean(doc.disabled);
-        window.scrollTo({ top: 0, behavior: "smooth" });
+        document.getElementById("workspace").scrollTo({ top: 0, behavior: "smooth" });
       } catch (e) { toast(e.message, true); }
     }
 
@@ -1128,18 +3231,12 @@ export const ADMIN_UI_HTML = `<!doctype html>
       } catch (e) { toast(e.message, true); }
     }
 
-    let pendingSkillFiles = [];
-
     function handleSkillFilesPicked(fileList, isFolder) {
       const files = Array.from(fileList || []).filter((f) => {
         const rel = (f.webkitRelativePath || f.name).replace(/\\\\/g, "/");
         return !rel.includes("/.git/") && !rel.endsWith("/.DS_Store") && f.name !== ".DS_Store";
       });
-      if (!files.length) {
-        clearSkillUpload();
-        return;
-      }
-
+      if (!files.length) return clearSkillUpload();
       let inferredName = "";
       pendingSkillFiles = files.map((file) => {
         const rawRel = (isFolder && file.webkitRelativePath ? file.webkitRelativePath : file.name).replace(/\\\\/g, "/");
@@ -1150,17 +3247,13 @@ export const ADMIN_UI_HTML = `<!doctype html>
         }
         return { file, path: parts[parts.length - 1] };
       });
-
       const nameInput = document.getElementById("uploadSkillName");
       if (inferredName && !nameInput.value.trim()) {
         nameInput.value = inferredName.replace(/[^a-zA-Z0-9._-]/g, "-");
       }
-
-      const totalBytes = pendingSkillFiles.reduce((sum, item) => sum + item.file.size, 0);
-      const previewNames = pendingSkillFiles.slice(0, 6).map((item) => item.path).join(", ");
-      const extra = pendingSkillFiles.length > 6 ? (" 等共 " + pendingSkillFiles.length + " 个文件") : ("（共 " + pendingSkillFiles.length + " 个文件）");
+      const totalBytes = pendingSkillFiles.reduce((s, i) => s + i.file.size, 0);
       document.getElementById("uploadSkillPreview").textContent =
-        "已选择：" + previewNames + extra + " · " + (totalBytes / 1024).toFixed(1) + " KB";
+        "已选择 " + pendingSkillFiles.length + " 个文件 · " + (totalBytes / 1024).toFixed(1) + " KB";
       document.getElementById("uploadSkillBtn").disabled = false;
     }
 
@@ -1176,259 +3269,54 @@ export const ADMIN_UI_HTML = `<!doctype html>
       return new Promise((resolve, reject) => {
         const reader = new FileReader();
         reader.onload = () => {
-          const result = String(reader.result || "");
-          const idx = result.indexOf(",");
-          resolve(idx >= 0 ? result.slice(idx + 1) : result);
+          const res = String(reader.result || "");
+          const idx = res.indexOf(",");
+          resolve(idx >= 0 ? res.slice(idx + 1) : res);
         };
-        reader.onerror = () => reject(new Error("读取文件失败: " + file.name));
+        reader.onerror = () => reject(new Error("读取文件失败"));
         reader.readAsDataURL(file);
       });
     }
 
     async function uploadSkillPackage() {
       const name = document.getElementById("uploadSkillName").value.trim();
-      if (!name) return toast("请填写技能名称", true);
-      if (!pendingSkillFiles.length) return toast("请先选择技能文件夹或文件", true);
-
+      if (!name || !pendingSkillFiles.length) return;
       const btn = document.getElementById("uploadSkillBtn");
       btn.disabled = true;
       btn.textContent = "上传中...";
       try {
-        const encodedFiles = [];
+        const files = [];
         for (const item of pendingSkillFiles) {
-          const contentBase64 = await fileToBase64(item.file);
-          encodedFiles.push({ path: item.path, contentBase64 });
+          files.push({ path: item.path, contentBase64: await fileToBase64(item.file) });
         }
         await api("/v1/skills/" + encodeURIComponent(name) + "/package", {
           method: "POST",
-          body: JSON.stringify({ files: encodedFiles }),
+          body: JSON.stringify({ files }),
         });
-        toast("技能包 " + name + " 安装成功（" + encodedFiles.length + " 个文件）");
+        toast("技能包 " + name + " 安装成功");
         document.getElementById("uploadSkillName").value = "";
         clearSkillUpload();
         loadSkills();
         loadHealth();
-      } catch (e) {
-        toast(e.message, true);
-      } finally {
+      } catch (e) { toast(e.message, true); }
+      finally {
         btn.textContent = "上传并安装技能";
         btn.disabled = pendingSkillFiles.length === 0;
       }
     }
 
-    function renderChatSkills(list) {
-      const wrap = document.getElementById("chatSkillsChecks");
-      wrap.innerHTML = list.length
-        ? list.map((s) => '<label class="check-item"><input type="checkbox" value="' + escapeHtml(s.name) + '" /> ' + escapeHtml(s.name) + '</label>').join("")
-        : '<span class="muted">无可用技能</span>';
-    }
-
-    function renderChatMcps(list) {
-      const wrap = document.getElementById("chatMcpsChecks");
-      wrap.innerHTML = list.length
-        ? list.map((m) => '<label class="check-item"><input type="checkbox" value="' + escapeHtml(m.id) + '" /> ' + escapeHtml(m.id) + '</label>').join("")
-        : '<span class="muted">无已注册 MCP</span>';
-    }
-
-    function getCheckedValues(containerId) {
-      return Array.from(document.querySelectorAll("#" + containerId + " input:checked")).map((el) => el.value);
-    }
-
-    function appendChatMsg(role, text) {
-      const box = document.getElementById("chatMessages");
-      const div = document.createElement("div");
-      div.className = "msg " + role;
-      div.textContent = text;
-      box.appendChild(div);
-      box.scrollTop = box.scrollHeight;
-      return div;
-    }
-
-    function resetChatSession() {
-      document.getElementById("chatSessionId").value = "";
-      document.getElementById("chatContextInfo").textContent = "尚未建立会话";
-      document.getElementById("chatMessages").innerHTML =
-        '<div class="msg system">已重置会话，发送下一条消息将自动创建新会话。</div>';
-    }
-
-    function setChatBusy(busy, statusText) {
-      chatSending = busy;
-      document.getElementById("chatSendBtn").disabled = busy;
-      document.getElementById("chatCancelBtn").classList.toggle("hidden", !busy);
-      document.getElementById("chatRunStatus").textContent = statusText || (busy ? "运行中" : "空闲");
-    }
-
-    function handleChatKeydown(e) {
-      if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
-        e.preventDefault();
-        sendChatMessage();
-      }
-    }
-
-    async function inspectChatContext() {
-      const sid = document.getElementById("chatSessionId").value.trim();
-      if (!sid) return toast("请先发送消息建立会话", true);
+    // ===== Boot =====
+    async function boot() {
+      await loadHealth();
       try {
-        const b = await api("/v1/sessions/" + encodeURIComponent(sid) + "/context");
-        const pct = Math.round((b.utilization || 0) * 100);
-        document.getElementById("chatContextInfo").textContent =
-          b.inputTokens + " / " + b.safeInputTokens + " tokens (" + pct + "%)";
-      } catch (e) { toast(e.message, true); }
-    }
-
-    async function compactChatSession() {
-      const sid = document.getElementById("chatSessionId").value.trim();
-      if (!sid) return toast("请先发送消息建立会话", true);
-      try {
-        const res = await api("/v1/sessions/" + encodeURIComponent(sid) + "/compact", {
-          method: "POST",
-          body: JSON.stringify({}),
-        });
-        toast("压缩完成：" + res.outcome);
-        appendChatMsg("system", "上下文压缩：" + res.outcome + "（" + res.beforeTokens + " -> " + res.afterTokens + " tokens）");
-        inspectChatContext();
-      } catch (e) { toast(e.message, true); }
-    }
-
-    async function cancelActiveRun() {
-      if (!activeRunId) return;
-      try {
-        await api("/v1/runs/" + encodeURIComponent(activeRunId) + "/cancel", { method: "POST" });
-        toast("已发送停止信号");
-      } catch (e) { toast(e.message, true); }
-    }
-
-    async function approvePendingRun(runId, approved) {
-      try {
-        await api("/v1/runs/" + encodeURIComponent(runId) + "/approve", {
-          method: "POST",
-          body: JSON.stringify({ approved, approverId: "admin-ui" }),
-        });
-        toast(approved ? "已批准执行" : "已拒绝执行");
-      } catch (e) { toast(e.message, true); }
-    }
-
-    async function sendChatMessage() {
-      if (chatSending) return;
-      const promptEl = document.getElementById("chatPrompt");
-      const prompt = promptEl.value.trim();
-      if (!prompt) return;
-
-      promptEl.value = "";
-      appendChatMsg("user", prompt);
-      const assistantEl = appendChatMsg("assistant", "");
-      setChatBusy(true, "请求中...");
-
-      const sessionId = document.getElementById("chatSessionId").value.trim() || undefined;
-      const provider = document.getElementById("chatProviderSelect").value || undefined;
-      const model = document.getElementById("chatModelInput").value.trim() || undefined;
-      const skills = getCheckedValues("chatSkillsChecks");
-      const mcpServers = getCheckedValues("chatMcpsChecks");
-
-      const body = {
-        sessionId,
-        mode: "stream",
-        input: { prompt },
-        skills,
-        mcpServers,
-        ...(provider || model ? { agent: { ...(provider ? { provider } : {}), ...(model ? { model } : {}) } } : {}),
-      };
-
-      try {
-        const key = sessionStorage.getItem("ar_api_key") || "";
-        const headers = { "content-type": "application/json" };
-        if (key) headers["authorization"] = "Bearer " + key;
-
-        const res = await fetch("/v1/runs", {
-          method: "POST",
-          headers,
-          body: JSON.stringify(body),
-        });
-        if (!res.ok || !res.body) {
-          const errData = await res.json().catch(() => ({}));
-          throw new Error(errData?.error?.message || ("HTTP " + res.status));
-        }
-
-        const reader = res.body.getReader();
-        const decoder = new TextDecoder("utf-8");
-        let buffer = "";
-        const box = document.getElementById("chatMessages");
-
-        while (true) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          buffer += decoder.decode(value, { stream: true });
-          const frames = buffer.split("\\n\\n");
-          buffer = frames.pop() || "";
-
-          for (const frame of frames) {
-            const dataLine = frame.split("\\n").find((l) => l.startsWith("data:"));
-            if (!dataLine) continue;
-            let evt;
-            try { evt = JSON.parse(dataLine.slice(5).trim()); } catch { continue; }
-            if (evt.runId) activeRunId = evt.runId;
-            if (evt.sessionId && !document.getElementById("chatSessionId").value) {
-              document.getElementById("chatSessionId").value = evt.sessionId;
-            }
-
-            if (evt.type === "message.delta" && evt.data?.delta) {
-              assistantEl.textContent += evt.data.delta;
-              box.scrollTop = box.scrollHeight;
-            } else if (evt.type === "tool.start") {
-              setChatBusy(true, "调用工具：" + evt.data?.toolName);
-              appendChatMsg("system", "调用工具：" + evt.data?.toolName);
-            } else if (evt.type === "tool.end") {
-              appendChatMsg("system", "工具完成：" + evt.data?.toolName + (evt.data?.isError ? "（失败）" : "（" + (evt.data?.durationMs || 0) + "ms）"));
-            } else if (evt.type === "context.compacting") {
-              setChatBusy(true, "正在压缩上下文...");
-              appendChatMsg("system", "正在自动压缩长会话上下文...");
-            } else if (evt.type === "context.compacted") {
-              setChatBusy(true, "运行中");
-              appendChatMsg("system", "上下文自动压缩完成");
-            } else if (evt.type === "approval.required") {
-              const ap = evt.data?.pendingApproval;
-              setChatBusy(false, "等待审批");
-              const card = appendChatMsg("system", "");
-              card.innerHTML =
-                "需要人工审批工具 <code>" + escapeHtml(ap?.toolName || "") + "</code>：" +
-                escapeHtml(ap?.reason || "") +
-                '<div class="actions"><button class="primary" onclick="approvePendingRun(\\'' + escapeHtml(evt.runId) + '\\', true)">批准</button>' +
-                '<button class="danger" onclick="approvePendingRun(\\'' + escapeHtml(evt.runId) + '\\', false)">拒绝</button></div>';
-            } else if (evt.type === "run.completed") {
-              if (!assistantEl.textContent && evt.data?.outputText) {
-                assistantEl.textContent = evt.data.outputText;
-              }
-              setChatBusy(false, "完成");
-              inspectChatContext();
-            } else if (evt.type === "run.failed") {
-              if (!assistantEl.textContent) assistantEl.remove();
-              appendChatMsg("error", "执行失败：" + (evt.data?.error?.message || "未知错误"));
-              setChatBusy(false, "失败");
-            } else if (evt.type === "run.cancelled") {
-              if (!assistantEl.textContent) assistantEl.remove();
-              appendChatMsg("system", "任务已取消");
-              setChatBusy(false, "已取消");
-            }
-          }
-        }
+        await loadSpaces();
+        await loadAgents();
       } catch (e) {
-        if (!assistantEl.textContent) assistantEl.remove();
-        appendChatMsg("error", "请求错误：" + e.message);
-        setChatBusy(false, "错误");
-      } finally {
-        activeRunId = "";
-        if (chatSending) setChatBusy(false, "空闲");
+        toast("初始化失败：" + e.message, true);
       }
     }
 
-    function loadAll() {
-      loadHealth();
-      loadModels();
-      loadMcps();
-      loadSkills();
-    }
-
-    loadAll();
+    boot();
   </script>
 </body>
 </html>`;

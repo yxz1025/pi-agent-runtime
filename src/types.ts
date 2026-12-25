@@ -10,6 +10,7 @@ export interface SandboxConfig {
   enabled?: boolean;
   image?: string;
   network?: "none" | "bridge";
+  env?: Record<string, string>;
 }
 
 export interface SandboxInstanceInfo {
@@ -134,6 +135,9 @@ export type BuiltinToolName =
 
 export interface SessionRecord {
   id: string;
+  spaceId?: string;
+  agentId?: string;
+  agentVersion?: string;
   createdAt: string;
   updatedAt: string;
   archived: boolean;
@@ -155,6 +159,9 @@ export interface SessionRecord {
 
 export interface CreateSessionInput {
   sessionId?: string;
+  spaceId?: string;
+  agentId?: string;
+  agentVersion?: string;
   agent?: AgentModelConfig;
   contextPolicy?: ContextPolicy;
   sandbox?: SandboxConfig;
@@ -172,6 +179,9 @@ export interface RunInput {
 
 export interface StartRunInput {
   sessionId?: string;
+  spaceId?: string;
+  agentId?: string;
+  agentVersion?: string;
   idempotencyKey?: string;
   mode?: RunMode;
   agent?: AgentModelConfig;
@@ -232,6 +242,9 @@ export interface RunMetrics {
 export interface RunRecord {
   id: string;
   sessionId: string;
+  spaceId?: string;
+  agentId?: string;
+  agentVersion?: string;
   idempotencyKey?: string;
   status: RunStatus;
   mode: RunMode;
@@ -305,6 +318,8 @@ export interface McpServerConfig {
 export interface TriggerConfig {
   id: string;
   name?: string;
+  spaceId?: string;
+  agentId?: string;
   enabled: boolean;
   /** Optional cron expression for built-in scheduler. */
   cron?: string;
@@ -373,6 +388,7 @@ export interface ModelProviderSetting {
   baseUrl?: string;
   apiKey?: string;
   defaultModel?: string;
+  models?: string[];
   contextWindow?: number;
   maxOutputTokens?: number;
 }
@@ -416,3 +432,121 @@ export type ClusterSignal =
   | { type: "run_event"; event: RuntimeEvent }
   | { type: "run_cancel"; runId: string }
   | { type: "skills_reload" };
+
+// ── Space & Agent Harness Control Plane ──
+
+export interface SpaceRecord {
+  id: string;
+  slug: string;
+  name: string;
+  description?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CreateSpaceInput {
+  slug?: string;
+  name: string;
+  description?: string;
+}
+
+export type AgentHarnessStatus = "healthy" | "error" | "stopped";
+
+export interface AgentResourceSpec {
+  cpu: string;
+  memoryMb: number;
+  maxConcurrentSessions: number;
+  sessionTtlSec: number;
+  sandboxEnabled: boolean;
+  sandboxImage?: string;
+  networkPolicy: "none" | "bridge";
+}
+
+export interface AgentHarnessConfigSnapshot {
+  modelProvider?: string;
+  modelId?: string;
+  thinkingLevel?: ThinkingLevel;
+  systemPrompt?: string;
+  skillNames: string[];
+  mcpServerIds: string[];
+  builtinTools: BuiltinToolName[];
+  toolPolicy: ToolPolicy;
+  envVars: Record<string, string>;
+  resources: AgentResourceSpec;
+  contextPolicy: ContextPolicy;
+}
+
+export interface AgentHarnessRecord {
+  id: string;
+  spaceId: string;
+  name: string;
+  description: string;
+  status: AgentHarnessStatus;
+  deploymentMode: "managed";
+  harnessType: "pi-harness";
+  harnessVersion: string;
+  activeVersion: string;
+  config: AgentHarnessConfigSnapshot;
+  apiKeyHash?: string;
+  apiKeyPreview?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SanitizedAgentHarnessConfigSnapshot
+  extends Omit<AgentHarnessConfigSnapshot, "envVars"> {
+  envVars: Record<string, string>;
+  envVarKeys: string[];
+}
+
+export interface SanitizedAgentHarnessRecord
+  extends Omit<AgentHarnessRecord, "config" | "apiKeyHash"> {
+  config: SanitizedAgentHarnessConfigSnapshot;
+  hasApiKey: boolean;
+}
+
+export interface AgentVersionRecord {
+  id: string;
+  agentId: string;
+  version: string;
+  config: AgentHarnessConfigSnapshot;
+  changeNote?: string;
+  createdAt: string;
+}
+
+export interface CreateAgentInput {
+  spaceId?: string;
+  name: string;
+  description?: string;
+  modelProvider?: string;
+  modelId?: string;
+  thinkingLevel?: ThinkingLevel;
+  systemPrompt?: string;
+  skillNames?: string[];
+  mcpServerIds?: string[];
+  builtinTools?: BuiltinToolName[];
+  toolPolicy?: ToolPolicy;
+  envVars?: Record<string, string>;
+  resources?: Partial<AgentResourceSpec>;
+  contextPolicy?: ContextPolicy;
+}
+
+export interface UpdateAgentInput {
+  name?: string;
+  description?: string;
+  status?: AgentHarnessStatus;
+  modelProvider?: string;
+  modelId?: string;
+  thinkingLevel?: ThinkingLevel;
+  systemPrompt?: string;
+  skillNames?: string[];
+  mcpServerIds?: string[];
+  builtinTools?: BuiltinToolName[];
+  toolPolicy?: ToolPolicy;
+  envVars?: Record<string, string>;
+  clearEnvVarKeys?: string[];
+  resources?: Partial<AgentResourceSpec>;
+  contextPolicy?: ContextPolicy;
+  changeNote?: string;
+  publishNewVersion?: boolean;
+}

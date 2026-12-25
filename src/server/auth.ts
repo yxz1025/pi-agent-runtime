@@ -8,16 +8,21 @@ function safeEquals(a: string, b: string): boolean {
   return timingSafeEqual(bufA, bufB);
 }
 
+export function extractBearerToken(req: IncomingMessage): string | undefined {
+  const auth = req.headers.authorization;
+  if (!auth) return undefined;
+  const match = auth.match(/^Bearer\s+(.+)$/i);
+  return match ? match[1].trim() : undefined;
+}
+
 export function verifyApiKey(
   req: IncomingMessage,
   expectedApiKey: string,
 ): boolean {
   if (!expectedApiKey) return true;
-  const auth = req.headers.authorization;
-  if (!auth) return false;
-  const match = auth.match(/^Bearer\s+(.+)$/i);
-  if (!match) return false;
-  return safeEquals(match[1].trim(), expectedApiKey);
+  const token = extractBearerToken(req);
+  if (!token) return false;
+  return safeEquals(token, expectedApiKey);
 }
 
 export function verifyWebhookSignature(
