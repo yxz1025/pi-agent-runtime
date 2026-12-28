@@ -605,7 +605,75 @@ export const ADMIN_UI_HTML = `<!doctype html>
       align-self: flex-start;
       background: #f3f4f6;
       color: var(--ink);
+      white-space: normal;
+      line-height: 1.65;
     }
+    .msg.assistant p { margin: 0 0 8px; }
+    .msg.assistant p:last-child { margin-bottom: 0; }
+    .msg.assistant h1, .msg.assistant h2, .msg.assistant h3, .msg.assistant h4 {
+      margin: 12px 0 6px;
+      font-weight: 700;
+      line-height: 1.35;
+    }
+    .msg.assistant h1 { font-size: 16px; }
+    .msg.assistant h2 { font-size: 15px; }
+    .msg.assistant h3 { font-size: 14px; }
+    .msg.assistant h4 { font-size: 13.5px; }
+    .msg.assistant blockquote {
+      margin: 8px 0;
+      padding: 8px 12px;
+      border-left: 3px solid var(--brand);
+      background: #ecfdf5;
+      border-radius: 0 6px 6px 0;
+      color: #065f46;
+    }
+    .msg.assistant ul, .msg.assistant ol {
+      margin: 6px 0 8px;
+      padding-left: 20px;
+    }
+    .msg.assistant li { margin: 3px 0; }
+    .msg.assistant hr {
+      border: none;
+      border-top: 1px solid var(--border-strong);
+      margin: 10px 0;
+    }
+    .msg.assistant code {
+      font-family: var(--font-mono);
+      font-size: 12.5px;
+      background: rgba(17, 24, 39, 0.08);
+      padding: 1px 5px;
+      border-radius: 4px;
+    }
+    .msg.assistant pre {
+      background: #111827;
+      color: #e5e7eb;
+      padding: 10px 12px;
+      border-radius: 8px;
+      overflow-x: auto;
+      margin: 8px 0;
+    }
+    .msg.assistant pre code {
+      background: transparent;
+      padding: 0;
+      color: inherit;
+      font-size: 12px;
+    }
+    .msg.assistant table {
+      width: 100%;
+      border-collapse: collapse;
+      margin: 8px 0;
+      font-size: 12.5px;
+      background: #fff;
+      border-radius: 6px;
+      overflow: hidden;
+    }
+    .msg.assistant th, .msg.assistant td {
+      border: 1px solid var(--border);
+      padding: 6px 10px;
+      text-align: left;
+    }
+    .msg.assistant th { background: #f9fafb; font-weight: 600; }
+    .msg.assistant a { color: var(--accent); text-decoration: underline; }
     .msg.system {
       align-self: center;
       background: var(--accent-soft);
@@ -2790,6 +2858,121 @@ print(resp.json()["outputText"])\`;
       } catch (e) { el.innerHTML = '<div style="color:var(--danger)">' + escapeHtml(e.message) + '</div>'; }
     }
 
+    function renderInlineMd(raw) {
+      let s = escapeHtml(raw);
+      // Inline code
+      s = s.replace(/\`([^\`]+)\`/g, "<code>$1</code>");
+      // Links [text](https://...)
+      s = s.replace(/\\[([^\\]]+)\\]\\((https?:\\/\\/[^)\\s]+)\\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
+      // Bold & Italic
+      s = s.replace(/\\*\\*([^*]+)\\*\\*/g, "<strong>$1</strong>");
+      s = s.replace(/\\*([^*]+)\\*/g, "<em>$1</em>");
+      return s;
+    }
+
+    function renderMarkdown(mdText) {
+      const src = String(mdText || "").replace(/\\r\\n/g, "\\n");
+      if (!src.trim()) return "";
+
+      // Extract fenced code blocks first so their contents are never parsed as markdown
+      const codeBlocks = [];
+      const withPlaceholders = src.replace(/\`\`\`([a-zA-Z0-9_-]*)\\n([\\s\\S]*?)\`\`\`/g, (_m, _lang, code) => {
+        const idx = codeBlocks.length;
+        codeBlocks.push("<pre><code>" + escapeHtml(code.replace(/\\n$/, "")) + "</code></pre>");
+        return "@@CODEBLOCK_" + idx + "@@";
+      });
+
+      const lines = withPlaceholders.split("\\n");
+      const out = [];
+      let i = 0;
+
+      while (i < lines.length) {
+        const line = lines[i];
+        const trimmed = line.trim();
+
+        if (!trimmed) {
+          i++;
+          continue;
+        }
+        if (/^@@CODEBLOCK_(\\d+)@@$/.test(trimmed)) {
+          const idx = Number(trimmed.match(/^@@CODEBLOCK_(\\d+)@@$/)[1]);
+          out.push(codeBlocks[idx]);
+          i++;
+          continue;
+        }
+        if (/^(-{3,}|\\*{3,}|_{3,})$/.test(trimmed)) {
+          out.push("<hr />");
+          i++;
+          continue;
+        }
+        const hMatch = trimmed.match(/^(#{1,4})\\s+(.+)$/);
+        if (hMatch) {
+          const lvl = hMatch[1].length;
+          out.push("<h" + lvl + ">" + renderInlineMd(hMatch[2]) + "</h" + lvl + ">");
+          i++;
+          continue;
+        }
+        if (trimmed.startsWith("> ")) {
+          const qLines = [];
+          while (i < lines.length && lines[i].trim().startsWith(">")) {
+            qLines.push(lines[i].trim().replace(/^>\\s?/, ""));
+            i++;
+          }
+          out.push("<blockquote>" + qLines.map(renderInlineMd).join("<br />") + "</blockquote>");
+          continue;
+        }
+        // Markdown table
+        if (trimmed.includes("|") && i + 1 < lines.length && /^\\|?[\\s:-]+\\|[\\s|:-]+$/.test(lines[i + 1].trim())) {
+          const parseRow = (row) => row.trim().replace(/^\\|/, "").replace(/\\|$/, "").split("|").map((c) => c.trim());
+          const headers = parseRow(trimmed);
+          i += 2;
+          const rows = [];
+          while (i < lines.length && lines[i].trim().includes("|") && lines[i].trim() !== "") {
+            rows.push(parseRow(lines[i]));
+            i++;
+          }
+          const thead = "<thead><tr>" + headers.map((h) => "<th>" + renderInlineMd(h) + "</th>").join("") + "</tr></thead>";
+          const tbody = "<tbody>" + rows.map((r) => "<tr>" + r.map((c) => "<td>" + renderInlineMd(c) + "</td>").join("") + "</tr>").join("") + "</tbody>";
+          out.push("<table>" + thead + tbody + "</table>");
+          continue;
+        }
+        // Unordered list
+        if (/^[-*+]\\s+/.test(trimmed)) {
+          const items = [];
+          while (i < lines.length && /^[-*+]\\s+/.test(lines[i].trim())) {
+            items.push("<li>" + renderInlineMd(lines[i].trim().replace(/^[-*+]\\s+/, "")) + "</li>");
+            i++;
+          }
+          out.push("<ul>" + items.join("") + "</ul>");
+          continue;
+        }
+        // Ordered list
+        if (/^\\d+\\.\\s+/.test(trimmed)) {
+          const items = [];
+          while (i < lines.length && /^\\d+\\.\\s+/.test(lines[i].trim())) {
+            items.push("<li>" + renderInlineMd(lines[i].trim().replace(/^\\d+\\.\\s+/, "")) + "</li>");
+            i++;
+          }
+          out.push("<ol>" + items.join("") + "</ol>");
+          continue;
+        }
+
+        // Paragraph
+        const pLines = [];
+        while (
+          i < lines.length &&
+          lines[i].trim() !== "" &&
+          !/^(#{1,4}\\s|>|[-*+]\\s|\\d+\\.\\s|-{3,}|@@CODEBLOCK_)/.test(lines[i].trim())
+        ) {
+          pLines.push(lines[i]);
+          i++;
+        }
+        out.push("<p>" + pLines.map(renderInlineMd).join("<br />") + "</p>");
+      }
+
+      return out.join("");
+    }
+
     // ===== Debug SSE Chat =====
     function appendDebugMsg(role, text) {
       const box = document.getElementById("debugMessages");
@@ -2906,14 +3089,15 @@ print(resp.json()["outputText"])\`;
             }
             if (evt.type === "message.delta" && evt.data?.delta) {
               accText += evt.data.delta;
-              assistantDiv.textContent = accText;
+              assistantDiv.innerHTML = renderMarkdown(accText);
               document.getElementById("debugMessages").scrollTop = document.getElementById("debugMessages").scrollHeight;
             } else if (evt.type === "tool.start") {
               appendDebugMsg("system", "调用工具: " + (evt.data?.toolName || "tool"));
             } else if (evt.type === "context.compacting") {
               appendDebugMsg("system", "触发自动上下文压缩...");
             } else if (evt.type === "run.completed") {
-              if (!accText && evt.data?.outputText) assistantDiv.textContent = evt.data.outputText;
+              if (!accText && evt.data?.outputText) assistantDiv.innerHTML = renderMarkdown(evt.data.outputText);
+              else if (accText) assistantDiv.innerHTML = renderMarkdown(accText);
               setDebugBusy(false, "已完成");
               inspectDebugContext();
             } else if (evt.type === "run.failed") {
