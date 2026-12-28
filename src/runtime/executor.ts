@@ -513,6 +513,8 @@ export class RunExecutor {
 
       const heartbeatIntervalMs = Math.max(3_000, Math.floor(leaseMs / 3));
       leaseHeartbeat = setInterval(() => {
+        // Keep in-memory run.leaseExpiresAt in sync so subsequent saveRun() calls never clobber the renewed lease
+        run.leaseExpiresAt = new Date(Date.now() + leaseMs).toISOString();
         void this.store.renewRunLease(run.id, workerId, leaseMs).catch(() => {});
         void this.store
           .renewSessionLock(session.id, lockOwner, lockTtlMs)

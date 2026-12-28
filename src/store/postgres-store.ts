@@ -403,7 +403,11 @@ export class PostgresStateStore implements StateStore {
         ON CONFLICT (id) DO UPDATE SET
           status = EXCLUDED.status,
           worker_id = EXCLUDED.worker_id,
-          lease_expires_at = EXCLUDED.lease_expires_at,
+          lease_expires_at = CASE
+            WHEN ar_runs.lease_expires_at IS NOT NULL AND EXCLUDED.lease_expires_at IS NOT NULL
+              THEN GREATEST(ar_runs.lease_expires_at, EXCLUDED.lease_expires_at)
+            ELSE EXCLUDED.lease_expires_at
+          END,
           updated_at = EXCLUDED.updated_at,
           data = EXCLUDED.data
       `,
