@@ -674,6 +674,62 @@ export const ADMIN_UI_HTML = `<!doctype html>
     }
     .msg.assistant th { background: #f9fafb; font-weight: 600; }
     .msg.assistant a { color: var(--accent); text-decoration: underline; }
+    .tool-trace {
+      align-self: flex-start;
+      max-width: 82%;
+      width: 100%;
+      background: #fafafa;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      font-size: 12.5px;
+      overflow: hidden;
+    }
+    .tool-trace summary {
+      padding: 7px 12px;
+      cursor: pointer;
+      color: var(--ink-secondary);
+      font-weight: 500;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      list-style: none;
+      user-select: none;
+    }
+    .tool-trace summary::-webkit-details-marker { display: none; }
+    .tool-trace summary:hover { background: var(--surface-muted); }
+    .tool-trace-list {
+      border-top: 1px solid var(--border);
+      padding: 6px 12px;
+      max-height: 220px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      background: #fff;
+    }
+    .tool-step {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 12px;
+      padding: 3px 0;
+      border-bottom: 1px dashed #f0f0f0;
+    }
+    .tool-step:last-child { border-bottom: none; }
+    .tool-step-name {
+      font-family: var(--font-mono);
+      color: var(--ink);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .tool-step-meta {
+      color: var(--muted);
+      font-size: 11.5px;
+      flex-shrink: 0;
+    }
     .msg.system {
       align-self: center;
       background: var(--accent-soft);
@@ -3044,7 +3100,43 @@ print(resp.json()["outputText"])\`;
 
       inputEl.value = "";
       appendDebugMsg("user", prompt);
-      const assistantDiv = appendDebugMsg("assistant", "");
+
+      // Create a collapsible tool-trace card (hidden until first tool call) + assistant reply bubble below it
+      const box = document.getElementById("debugMessages");
+      const traceEl = document.createElement("details");
+      traceEl.className = "tool-trace hidden";
+      const traceSummary = document.createElement("summary");
+      const traceList = document.createElement("div");
+      traceList.className = "tool-trace-list";
+      traceEl.appendChild(traceSummary);
+      traceEl.appendChild(traceList);
+      box.appendChild(traceEl);
+
+      const assistantDiv = document.createElement("div");
+      assistantDiv.className = "msg assistant hidden";
+      box.appendChild(assistantDiv);
+      box.scrollTop = box.scrollHeight;
+
+      const toolSteps = [];
+      function updateTraceSummary(finished) {
+        const total = toolSteps.length;
+        if (!total) return;
+        traceEl.classList.remove("hidden");
+        const running = toolSteps.filter((s) => s.status === "running");
+        const failed = toolSteps.filter((s) => s.status === "error").length;
+        const last = toolSteps[total - 1];
+        if (!finished && running.length > 0) {
+          traceSummary.innerHTML =
+            '<span>⚙ 正在调用工具（已完成 ' + (total - running.length) + '/' + total + '）· <code class="mono">' + escapeHtml(last.name) + '</code></span>' +
+            '<span class="muted">展开 ▾</span>';
+        } else {
+          const icon = failed > 0 ? '<span style="color:var(--warn);">⚠</span>' : '<span style="color:var(--ok);">✓</span>';
+          traceSummary.innerHTML =
+            '<span>' + icon + ' 共执行 ' + total + ' 次工具调用' + (failed ? '（' + failed + ' 次失败）' : '') + '</span>' +
+            '<span class="muted">查看过程 ▾</span>';
+        }
+      }
+
       setDebugBusy(true, "执行中...");
 
       const key = sessionStorage.getItem("ar_api_key") || "";
@@ -3063,7 +3155,7 @@ print(resp.json()["outputText"])\`;
         });
         if (!res.ok) {
           const err = await res.json().catch(() => ({}));
-          throw new Error(err?.error?.message || ("HTTP " + res.status));
+          throw new Error(err?.error?.message || (typeof err?.error === "string" ? err.error : "") || ("HTTP " + res.status));
         }
 
         const reader = res.body.getReader();
@@ -3089,22 +3181,55 @@ print(resp.json()["outputText"])\`;
             }
             if (evt.type === "message.delta" && evt.data?.delta) {
               accText += evt.data.delta;
+              assistantDiv.classList.remove("hidden");
               assistantDiv.innerHTML = renderMarkdown(accText);
-              document.getElementById("debugMessages").scrollTop = document.getElementById("debugMessages").scrollHeight;
+              box.scrollTop = box.scrollHeight;
             } else if (evt.type === "tool.start") {
-              appendDebugMsg("system", "调用工具: " + (evt.data?.toolName || "tool"));
+              const name = evt.data?.toolName || "tool";
+              const callId = evt.data?.toolCallId || ("t_" + toolSteps.length);
+              const row = document.createElement("div");
+              row.className = "tool-step";
+              row.innerHTML =
+                '<span class="tool-step-name">#' + (toolSteps.length + 1) + ' ⏳ ' + escapeHtml(name) + '</span>' +
+                '<span class="tool-step-meta">执行中...</span>';
+              traceList.appendChild(row);
+              toolSteps.push({ id: callId, name, status: "running", startedAt: Date.now(), row });
+              updateTraceSummary(false);
+              box.scrollTop = box.scrollHeight;
+            } else if (evt.type === "tool.end") {
+              const callId = evt.data?.toolCallId;
+              const step = (callId && toolSteps.find((s) => s.id === callId)) || toolSteps[toolSteps.length - 1];
+              if (step) {
+                const isErr = evt.data?.status === "error" || Boolean(evt.data?.error);
+                step.status = isErr ? "error" : "ok";
+                const sec = ((Date.now() - step.startedAt) / 1000).toFixed(1) + "s";
+                const idx = toolSteps.indexOf(step) + 1;
+                step.row.innerHTML =
+                  '<span class="tool-step-name">#' + idx + ' ' + (isErr ? '<span style="color:var(--danger);">✕</span>' : '<span style="color:var(--ok);">✓</span>') + ' ' + escapeHtml(step.name) + '</span>' +
+                  '<span class="tool-step-meta">' + sec + '</span>';
+                updateTraceSummary(false);
+              }
             } else if (evt.type === "context.compacting") {
               appendDebugMsg("system", "触发自动上下文压缩...");
             } else if (evt.type === "run.completed") {
-              if (!accText && evt.data?.outputText) assistantDiv.innerHTML = renderMarkdown(evt.data.outputText);
-              else if (accText) assistantDiv.innerHTML = renderMarkdown(accText);
+              updateTraceSummary(true);
+              const finalMd = accText || evt.data?.outputText || "";
+              if (finalMd) {
+                assistantDiv.classList.remove("hidden");
+                assistantDiv.innerHTML = renderMarkdown(finalMd);
+              }
               setDebugBusy(false, "已完成");
               inspectDebugContext();
+              box.scrollTop = box.scrollHeight;
             } else if (evt.type === "run.failed") {
+              updateTraceSummary(true);
+              assistantDiv.classList.remove("hidden");
               assistantDiv.className = "msg error";
               assistantDiv.textContent = "执行失败: " + (evt.data?.error?.message || "未知错误");
               setDebugBusy(false, "失败");
+              box.scrollTop = box.scrollHeight;
             } else if (evt.type === "run.cancelled") {
+              updateTraceSummary(true);
               appendDebugMsg("system", "运行已取消");
               setDebugBusy(false, "已取消");
             }
@@ -3112,6 +3237,8 @@ print(resp.json()["outputText"])\`;
         }
         if (debugSending) setDebugBusy(false, "空闲");
       } catch (e) {
+        updateTraceSummary(true);
+        assistantDiv.classList.remove("hidden");
         assistantDiv.className = "msg error";
         assistantDiv.textContent = "请求失败: " + e.message;
         setDebugBusy(false, "失败");
