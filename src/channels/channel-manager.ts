@@ -54,6 +54,26 @@ function parseBuiltInCommand(text: string):
   return null;
 }
 
+const DINGTALK_GROUP_IDLE_COMPACT_MS = 4 * 60 * 60 * 1000; // 4 hours
+
+function shanghaiDayKey(ms: number): string {
+  // Asia/Shanghai (UTC+8) calendar day for natural cross-day detection
+  const shifted = new Date(ms + 8 * 60 * 60 * 1000);
+  return shifted.toISOString().slice(0, 10);
+}
+
+function shouldAutoCompactDingTalkGroup(prevLastActiveAt?: string): boolean {
+  if (!prevLastActiveAt) return false;
+  const prevMs = Date.parse(prevLastActiveAt);
+  if (!Number.isFinite(prevMs)) return false;
+  const nowMs = Date.now();
+  if (nowMs - prevMs >= DINGTALK_GROUP_IDLE_COMPACT_MS) return true;
+  return shanghaiDayKey(nowMs) !== shanghaiDayKey(prevMs);
+}
+
+const DINGTALK_MARKDOWN_HINT =
+  "钉钉回复排版要求：使用钉钉支持的简洁 Markdown（适量标题、加粗、列表、引用，段落间留空行，避免复杂 HTML 或超宽表格）；表达清晰完整，直接回答本轮问题。";
+
 export class ChannelManager {
   private readonly connections = new Map<string, ActiveConnectionState>();
 
@@ -132,13 +152,14 @@ export class ChannelManager {
   private async upsertDiscoveredGroup(
     channel: ChannelRecord,
     msg: DingTalkIncomingMessage,
-  ): Promise<ChannelGroupRecord> {
+  ): Promise<{ group: ChannelGroupRecord; prevLastActiveAt?: string }> {
     const now = new Date().toISOString();
     const existing = await this.store.getChannelGroupByConversation(
       channel.id,
       msg.conversationId,
     );
     if (existing) {
+      const prevLastActiveAt = existing.lastActiveAt;
       const updated: ChannelGroupRecord = {
         ...existing,
         title:
@@ -153,7 +174,7 @@ export class ChannelManager {
         updatedAt: now,
       };
       await this.store.saveChannelGroup(updated);
-      return updated;
+      return { group: updated, prevLastActiveAt };
     }
 
     const defaultTitle =
@@ -177,7 +198,7 @@ export class ChannelManager {
       updatedAt: now,
     };
     await this.store.saveChannelGroup(fresh);
-    return fresh;
+    return { group: fresh };
   }
 
   private async handleDingTalkMessage(
@@ -188,7 +209,10 @@ export class ChannelManager {
     if (!channel || !channel.enabled || !channel.boundAgentId) return;
 
     // Auto-discover and record the group/DM before allowlist checks so admins can see & manage it
-    const group = await this.upsertDiscoveredGroup(channel, msg);
+    const { group, prevLastActiveAt } = await this.upsertDiscoveredGroup(
+      channel,
+      msg,
+    );
 
     if (!group.enabled) {
       return;
@@ -238,14 +262,26 @@ export class ChannelManager {
       return;
     }
 
+    // DingTalk group isolation: auto-compact before answering if cross-day or idle >= 4 hours
+    if (
+      msg.conversationType === "group" &&
+      shouldAutoCompactDingTalkGroup(prevLastActiveAt)
+    ) {
+      await this.host.compactSession(group.sessionId).catch(() => {});
+    }
+
     const senderTag =
       msg.conversationType === "group" && (msg.senderName || msg.senderId)
         ? `[${msg.senderName || msg.senderId}] `
         : "";
+    const groupAntiBleed =
+      msg.conversationType === "group"
+        ? "\n\n（注意：以上为本轮最新提问，请严格围绕该问题中的具体对象/ID作答，不要沿用历史轮次的旧ID或旧任务。）"
+        : "";
     const groupPromptNote = group.responsePrompt?.trim()
       ? `\n\n[当前群专属指令] ${group.responsePrompt.trim()}`
       : "";
-    const prompt = `${senderTag}${msg.text}${groupPromptNote}`;
+    const prompt = `${senderTag}${msg.text}${groupAntiBleed}${groupPromptNote}\n\n[${DINGTALK_MARKDOWN_HINT}]`;
 
     const cardSender = channel.config.cardTemplateId?.trim()
       ? new DingTalkCardSender(
