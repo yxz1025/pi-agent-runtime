@@ -1,0 +1,376 @@
+import { createHash, randomUUID } from "node:crypto";
+import type { RuntimeEventBus } from "../events/event-bus.ts";
+import type { StateStore } from "../store/store.ts";
+import type {
+  ChannelConnectionStatus,
+  ChannelGroupRecord,
+  ChannelRecord,
+  CompactionSummary,
+  RunRecord,
+  StartRunInput,
+} from "../types.ts";
+import {
+  createDingTalkStreamConnection,
+  DingTalkCardSender,
+  sendDingTalkMarkdownReply,
+  type DingTalkIncomingMessage,
+  type DingTalkStreamHandle,
+} from "./dingtalk-client.ts";
+
+export interface ChannelRuntimeHost {
+  startAgentRun(agentId: string, input: StartRunInput): Promise<RunRecord>;
+  compactSession(sessionId: string, instructions?: string): Promise<CompactionSummary>;
+}
+
+interface ActiveConnectionState {
+  handle: DingTalkStreamHandle;
+  status: ChannelConnectionStatus;
+  lastError?: string;
+}
+
+function makeGroupId(channelId: string, conversationId: string): string {
+  const hash = createHash("sha256")
+    .update(`${channelId}:${conversationId}`)
+    .digest("hex")
+    .slice(0, 16);
+  return `grp_${hash}`;
+}
+
+function parseBuiltInCommand(text: string):
+  | { type: "compact"; instructions?: string }
+  | { type: "new" }
+  | null {
+  const trimmed = text.trim();
+  if (/^\/(new|reset|新会话|重置会话)$/i.test(trimmed)) {
+    return { type: "new" };
+  }
+  const compactMatch = trimmed.match(/^\/(compact|压缩)(?:\s+([\s\S]+))?$/i);
+  if (compactMatch) {
+    return {
+      type: "compact",
+      instructions: compactMatch[2]?.trim() || undefined,
+    };
+  }
+  return null;
+}
+
+export class ChannelManager {
+  private readonly connections = new Map<string, ActiveConnectionState>();
+
+  constructor(
+    private readonly store: StateStore,
+    private readonly events: RuntimeEventBus,
+    private readonly host: ChannelRuntimeHost,
+  ) {}
+
+  async init(): Promise<void> {
+    const channels = await this.store.listChannels();
+    for (const ch of channels) {
+      if (ch.enabled && ch.boundAgentId) {
+        void this.syncChannel(ch.id).catch(() => {});
+      }
+    }
+  }
+
+  async close(): Promise<void> {
+    const ids = [...this.connections.keys()];
+    await Promise.all(ids.map((id) => this.stopChannel(id)));
+  }
+
+  getStatus(channelId: string): {
+    status: ChannelConnectionStatus;
+    lastError?: string;
+  } {
+    const state = this.connections.get(channelId);
+    if (!state) return { status: "disconnected" };
+    return { status: state.status, lastError: state.lastError };
+  }
+
+  async stopChannel(channelId: string): Promise<void> {
+    const existing = this.connections.get(channelId);
+    this.connections.delete(channelId);
+    if (existing) {
+      await existing.handle.disconnect().catch(() => {});
+    }
+  }
+
+  async syncChannel(channelId: string): Promise<void> {
+    await this.stopChannel(channelId);
+    const channel = await this.store.getChannel(channelId);
+    if (!channel || !channel.enabled || !channel.boundAgentId) {
+      return;
+    }
+    if (!channel.credentials.clientId || !channel.credentials.clientSecret) {
+      this.connections.set(channelId, {
+        handle: { connect: async () => {}, disconnect: async () => {} },
+        status: "error",
+        lastError: "缺少 App Key 或 App Secret",
+      });
+      return;
+    }
+
+    if (channel.type === "dingtalk") {
+      const state: ActiveConnectionState = {
+        handle: { connect: async () => {}, disconnect: async () => {} },
+        status: "connecting",
+      };
+      const handle = createDingTalkStreamConnection({
+        clientId: channel.credentials.clientId,
+        clientSecret: channel.credentials.clientSecret,
+        onStatus: (st, err) => {
+          state.status = st;
+          state.lastError = err;
+        },
+        onMessage: (msg) => this.handleDingTalkMessage(channelId, msg),
+      });
+      state.handle = handle;
+      this.connections.set(channelId, state);
+      await handle.connect();
+    }
+  }
+
+  private async upsertDiscoveredGroup(
+    channel: ChannelRecord,
+    msg: DingTalkIncomingMessage,
+  ): Promise<ChannelGroupRecord> {
+    const now = new Date().toISOString();
+    const existing = await this.store.getChannelGroupByConversation(
+      channel.id,
+      msg.conversationId,
+    );
+    if (existing) {
+      const updated: ChannelGroupRecord = {
+        ...existing,
+        title:
+          msg.conversationTitle ||
+          existing.title ||
+          (msg.conversationType === "direct"
+            ? msg.senderName || `单聊 ${msg.senderId.slice(0, 8)}`
+            : `群聊 ${msg.conversationId.slice(0, 10)}`),
+        messageCount: existing.messageCount + 1,
+        lastSenderName: msg.senderName || existing.lastSenderName,
+        lastActiveAt: now,
+        updatedAt: now,
+      };
+      await this.store.saveChannelGroup(updated);
+      return updated;
+    }
+
+    const defaultTitle =
+      msg.conversationTitle ||
+      (msg.conversationType === "direct"
+        ? msg.senderName || `单聊 ${msg.senderId.slice(0, 8)}`
+        : `群聊 ${msg.conversationId.slice(0, 10)}`);
+
+    const fresh: ChannelGroupRecord = {
+      id: makeGroupId(channel.id, msg.conversationId),
+      channelId: channel.id,
+      conversationId: msg.conversationId,
+      conversationType: msg.conversationType,
+      title: defaultTitle,
+      enabled: channel.config.autoReplyGroups !== false,
+      sessionId: `sess_ch_${randomUUID().replace(/-/g, "").slice(0, 14)}`,
+      messageCount: 1,
+      lastSenderName: msg.senderName,
+      lastActiveAt: now,
+      createdAt: now,
+      updatedAt: now,
+    };
+    await this.store.saveChannelGroup(fresh);
+    return fresh;
+  }
+
+  private async handleDingTalkMessage(
+    channelId: string,
+    msg: DingTalkIncomingMessage,
+  ): Promise<void> {
+    const channel = await this.store.getChannel(channelId);
+    if (!channel || !channel.enabled || !channel.boundAgentId) return;
+
+    // Auto-discover and record the group/DM before allowlist checks so admins can see & manage it
+    const group = await this.upsertDiscoveredGroup(channel, msg);
+
+    if (!group.enabled) {
+      return;
+    }
+    const allowedConvs = channel.config.allowedConversationIds ?? [];
+    if (allowedConvs.length > 0 && !allowedConvs.includes(msg.conversationId)) {
+      return;
+    }
+    const allowedSenders = channel.config.allowedSenderIds ?? [];
+    if (allowedSenders.length > 0 && !allowedSenders.includes(msg.senderId)) {
+      return;
+    }
+
+    const cmd = parseBuiltInCommand(msg.text);
+    if (cmd?.type === "new") {
+      const nextSessionId = `sess_ch_${randomUUID().replace(/-/g, "").slice(0, 14)}`;
+      group.sessionId = nextSessionId;
+      group.updatedAt = new Date().toISOString();
+      await this.store.saveChannelGroup(group);
+      await sendDingTalkMarkdownReply(
+        msg.sessionWebhook,
+        `已为当前${group.conversationType === "group" ? "群" : "会话"}重置上下文（新会话 \`${nextSessionId}\`）。`,
+        "会话已重置",
+      );
+      return;
+    }
+
+    if (cmd?.type === "compact") {
+      try {
+        const summary = await this.host.compactSession(
+          group.sessionId,
+          cmd.instructions,
+        );
+        await sendDingTalkMarkdownReply(
+          msg.sessionWebhook,
+          `上下文压缩完成（状态：${summary.outcome}）：\`${summary.beforeTokens}\` → \`${summary.afterTokens}\` tokens。`,
+          "上下文已压缩",
+        );
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        await sendDingTalkMarkdownReply(
+          msg.sessionWebhook,
+          `上下文压缩未执行：${message}`,
+          "上下文压缩",
+        );
+      }
+      return;
+    }
+
+    const senderTag =
+      msg.conversationType === "group" && (msg.senderName || msg.senderId)
+        ? `[${msg.senderName || msg.senderId}] `
+        : "";
+    const groupPromptNote = group.responsePrompt?.trim()
+      ? `\n\n[当前群专属指令] ${group.responsePrompt.trim()}`
+      : "";
+    const prompt = `${senderTag}${msg.text}${groupPromptNote}`;
+
+    const cardSender = channel.config.cardTemplateId?.trim()
+      ? new DingTalkCardSender(
+          channel.credentials.clientId,
+          channel.credentials.clientSecret,
+          channel.config.cardTemplateId.trim(),
+          channel.config.cardContentKey?.trim() || "content",
+        )
+      : undefined;
+
+    let cardTrackId: string | undefined;
+    if (cardSender) {
+      try {
+        cardTrackId = await cardSender.createAndDeliver({
+          conversationId: msg.conversationId,
+          conversationType: msg.conversationType,
+          senderId: msg.senderId,
+          initialText: "思考中...",
+        });
+      } catch {
+        cardTrackId = undefined;
+      }
+    }
+
+    try {
+      const run = await this.host.startAgentRun(channel.boundAgentId, {
+        sessionId: group.sessionId,
+        mode: "stream",
+        input: { prompt },
+        callerContext: {
+          userId: msg.senderId,
+          metadata: {
+            channelId: channel.id,
+            channelType: channel.type,
+            groupId: group.id,
+            conversationId: msg.conversationId,
+            conversationType: msg.conversationType,
+          },
+        },
+      });
+
+      const finalText = await this.waitForRunAndStream(run.id, async (deltaAcc, isDone) => {
+        if (cardSender && cardTrackId) {
+          await cardSender
+            .streamUpdate(cardTrackId, deltaAcc || "处理中...", isDone)
+            .catch(() => {});
+        }
+      });
+
+      if (cardSender && cardTrackId) {
+        await cardSender
+          .streamUpdate(cardTrackId, finalText || "(无回复内容)", true)
+          .catch(async () => {
+            await sendDingTalkMarkdownReply(
+              msg.sessionWebhook,
+              finalText || "(无回复内容)",
+              group.alias || group.title,
+            );
+          });
+      } else {
+        await sendDingTalkMarkdownReply(
+          msg.sessionWebhook,
+          finalText || "(无回复内容)",
+          group.alias || group.title,
+        );
+      }
+    } catch (err) {
+      const errMsg = err instanceof Error ? err.message : String(err);
+      const replyText = `执行出错：${errMsg}`;
+      if (cardSender && cardTrackId) {
+        await cardSender.streamUpdate(cardTrackId, replyText, true).catch(() => {});
+      } else {
+        await sendDingTalkMarkdownReply(msg.sessionWebhook, replyText, "执行失败").catch(() => {});
+      }
+    }
+  }
+
+  private waitForRunAndStream(
+    runId: string,
+    onProgress: (text: string, isDone: boolean) => Promise<void>,
+  ): Promise<string> {
+    return new Promise((resolve, reject) => {
+      let acc = "";
+      let lastFlushedAt = 0;
+      let unsubscribe: (() => void) | undefined;
+
+      const finish = (err?: Error, output?: string) => {
+        unsubscribe?.();
+        unsubscribe = undefined;
+        if (err) reject(err);
+        else resolve(output ?? acc);
+      };
+
+      void this.events
+        .subscribeWithStoreReplay(runId, (event) => {
+          if (event.type === "message.delta" && typeof event.data?.delta === "string") {
+            acc += event.data.delta;
+            const now = Date.now();
+            if (now - lastFlushedAt >= 600) {
+              lastFlushedAt = now;
+              void onProgress(acc, false);
+            }
+          } else if (event.type === "run.completed") {
+            const out =
+              acc ||
+              (typeof event.data?.outputText === "string"
+                ? event.data.outputText
+                : "");
+            finish(undefined, out);
+          } else if (event.type === "run.failed") {
+            const msg =
+              typeof (event.data?.error as any)?.message === "string"
+                ? (event.data.error as any).message
+                : "Agent 运行失败";
+            finish(new Error(msg));
+          } else if (event.type === "run.cancelled") {
+            finish(new Error("运行已取消"));
+          }
+        })
+        .then((unsub) => {
+          unsubscribe = unsub;
+        })
+        .catch((err) => {
+          finish(err instanceof Error ? err : new Error(String(err)));
+        });
+    });
+  }
+}

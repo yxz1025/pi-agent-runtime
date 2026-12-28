@@ -878,6 +878,9 @@ export const ADMIN_UI_HTML = `<!doctype html>
       <button class="nav-item" data-view="mcps" onclick="navigate('mcps')">
         <span class="nav-icon">🔌</span> 工具管理 (MCP)
       </button>
+      <button class="nav-item" data-view="channels" onclick="navigate('channels')">
+        <span class="nav-icon">📡</span> 消息通道
+      </button>
     </aside>
 
     <!-- Main Workspace -->
@@ -1085,6 +1088,19 @@ export const ADMIN_UI_HTML = `<!doctype html>
 
             <!-- Subtab 7: Channels / Triggers -->
             <div id="dtab-channels" class="hidden">
+              <div class="card">
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+                  <h3 style="margin:0;">关联消息通道（1 通道独占 1 Agent，支持一机器人自动分群）</h3>
+                  <button class="sm" onclick="navigate('channels')">前往消息通道管理 →</button>
+                </div>
+                <p class="muted" style="margin-top:0;">已被其他 Agent 绑定的消息通道不可重复绑定，需先解绑后再关联。</p>
+                <div style="display:flex;gap:10px;align-items:center;margin-bottom:14px;flex-wrap:wrap;">
+                  <select id="agentChannelBindSelect" style="min-width:280px;flex:1;"></select>
+                  <button class="primary" onclick="bindSelectedChannelToCurrentAgent()">+ 关联消息通道</button>
+                </div>
+                <div id="agentBoundChannelsList">加载中...</div>
+              </div>
+
               <div class="card">
                 <h3>绑定外部触发器（Webhook / Cron）</h3>
                 <div class="grid-2" style="margin-bottom:12px;">
@@ -1335,6 +1351,60 @@ export const ADMIN_UI_HTML = `<!doctype html>
         <div class="card">
           <h3>已注册 MCP 服务</h3>
           <div id="mcpsList">加载中...</div>
+        </div>
+      </section>
+
+      <!-- 7. Message Channels & Group Management View -->
+      <section id="view-channels" class="hidden">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px;">
+          <h1 class="page-title" style="margin:0;">消息通道</h1>
+          <button onclick="loadChannelsView()">↻ 刷新状态</button>
+        </div>
+
+        <div class="card">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+            <h3 id="channelFormTitle" style="margin:0;">新建消息通道（钉钉机器人 Stream）</h3>
+            <button id="channelFormResetBtn" class="sm hidden" onclick="resetChannelForm()">取消编辑</button>
+          </div>
+          <p class="muted" style="margin-top:0;">在此统一配置机器人凭证（App Secret 加密落盘），然后在 Agent 详情页的「外部渠道配置」中独占关联。同一个机器人可拉入多个钉钉群，系统将自动识别并按群隔离上下文。</p>
+          <div class="grid-3" style="margin-bottom:10px;">
+            <div class="field"><label>通道名称 *</label><input id="chName" placeholder="例如：运维值班钉钉机器人" /></div>
+            <div class="field"><label>钉钉 App Key (Client ID) *</label><input id="chClientId" placeholder="dingxxxxxxxx" /></div>
+            <div class="field"><label>钉钉 App Secret *</label><input id="chClientSecret" type="password" placeholder="粘贴 App Secret（编辑留空不变）" /></div>
+          </div>
+          <div class="grid-3" style="margin-bottom:10px;">
+            <div class="field"><label>AI 卡片模板 ID（可选，填写启用流式卡片）</label><input id="chCardTemplateId" placeholder="例如：0700552f-....schema" /></div>
+            <div class="field"><label>AI 卡片正文变量名（默认 content）</label><input id="chCardContentKey" placeholder="content" /></div>
+            <div class="field"><label>描述（可选）</label><input id="chDesc" placeholder="用于哪条业务线或哪些群" /></div>
+          </div>
+          <div class="grid-2" style="margin-bottom:12px;">
+            <div class="field"><label>允许的群 ID 白名单（可选，逗号分隔，留空允许所有群）</label><input id="chAllowedConvs" placeholder="cidxxxx,cidyyyy" /></div>
+            <div class="field"><label>允许的发送人 ID 白名单（可选，逗号分隔）</label><input id="chAllowedSenders" placeholder="staffId1,staffId2" /></div>
+          </div>
+          <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;">
+            <button class="primary" id="channelFormSubmitBtn" onclick="saveChannelForm()">保存消息通道</button>
+            <label class="check-item"><input id="chAutoReplyGroups" type="checkbox" checked /> 新发现的群默认开启自动回复</label>
+            <label class="check-item"><input id="chEnabled" type="checkbox" checked /> 启用该通道</label>
+          </div>
+        </div>
+
+        <div class="card">
+          <h3>已配置消息通道</h3>
+          <div id="channelsList">加载中...</div>
+        </div>
+
+        <div id="channelGroupsCard" class="card hidden">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;gap:10px;flex-wrap:wrap;">
+            <div>
+              <h3 id="channelGroupsTitle" style="margin:0;">群管理</h3>
+              <div class="muted">机器人被拉入任意群并收到消息后会自动在此建档并分配独立 Session，可逐群启停、设置群备注/专属提示词、压缩上下文或重置会话。</div>
+            </div>
+            <div style="display:flex;gap:8px;">
+              <button class="sm" onclick="reloadActiveChannelGroups()">↻ 刷新群列表</button>
+              <button class="sm" onclick="closeChannelGroups()">关闭</button>
+            </div>
+          </div>
+          <div id="channelGroupsTable">加载中...</div>
         </div>
       </section>
     </main>
@@ -1592,7 +1662,7 @@ export const ADMIN_UI_HTML = `<!doctype html>
         el.classList.toggle("active", el.dataset.view === (view === "agent-detail" ? "agents" : view));
       });
 
-      ["agents", "agent-detail", "sessions", "models", "skills", "mcps"].forEach((v) => {
+      ["agents", "agent-detail", "sessions", "models", "skills", "mcps", "channels"].forEach((v) => {
         document.getElementById("view-" + v).classList.toggle("hidden", v !== view);
       });
 
@@ -1601,6 +1671,7 @@ export const ADMIN_UI_HTML = `<!doctype html>
       if (view === "models") loadModels();
       if (view === "skills") loadSkills();
       if (view === "mcps") loadMcps();
+      if (view === "channels") loadChannelsView();
     }
 
     // ===== Health & Spaces =====
@@ -1847,7 +1918,7 @@ export const ADMIN_UI_HTML = `<!doctype html>
       if (tab === "versions") loadAgentVersionsTable();
       if (tab === "sessions") loadAgentSessions();
       if (tab === "api") renderApiAccessTab();
-      if (tab === "channels") loadAgentTriggers();
+      if (tab === "channels") { loadAgentBoundChannels(); loadAgentTriggers(); }
       if (tab === "observability") loadAgentObservability();
     }
 
@@ -2065,6 +2136,356 @@ print(resp.json()["outputText"])\`;
         document.getElementById("newApiKeyBanner").classList.remove("hidden");
         renderApiSnippet(currentApiSnippetLang);
         toast("API Key 已重置");
+      } catch (e) { toast(e.message, true); }
+    }
+
+    // ===== Channels & Group Management =====
+    let channelsCache = [];
+    let editingChannelId = null;
+    let activeGroupsChannelId = null;
+
+    function channelStatusBadge(st, err) {
+      if (st === "connected") return '<span class="badge badge-healthy">● 在线</span>';
+      if (st === "connecting" || st === "reconnecting") return '<span class="badge badge-tag">↻ 连接中</span>';
+      if (st === "error") return '<span class="badge badge-error" title="' + escapeHtml(err || "") + '">✕ 异常</span>';
+      return '<span class="badge badge-stopped">○ 未连接</span>';
+    }
+
+    function resetChannelForm() {
+      editingChannelId = null;
+      document.getElementById("channelFormTitle").textContent = "新建消息通道（钉钉机器人 Stream）";
+      document.getElementById("channelFormSubmitBtn").textContent = "保存消息通道";
+      document.getElementById("channelFormResetBtn").classList.add("hidden");
+      document.getElementById("chName").value = "";
+      document.getElementById("chClientId").value = "";
+      document.getElementById("chClientSecret").value = "";
+      document.getElementById("chCardTemplateId").value = "";
+      document.getElementById("chCardContentKey").value = "content";
+      document.getElementById("chDesc").value = "";
+      document.getElementById("chAllowedConvs").value = "";
+      document.getElementById("chAllowedSenders").value = "";
+      document.getElementById("chAutoReplyGroups").checked = true;
+      document.getElementById("chEnabled").checked = true;
+    }
+
+    function editChannelItem(channelId) {
+      const c = channelsCache.find((item) => item.id === channelId);
+      if (!c) return;
+      editingChannelId = c.id;
+      document.getElementById("channelFormTitle").textContent = "编辑消息通道：" + c.name;
+      document.getElementById("channelFormSubmitBtn").textContent = "更新消息通道";
+      document.getElementById("channelFormResetBtn").classList.remove("hidden");
+      document.getElementById("chName").value = c.name || "";
+      document.getElementById("chClientId").value = c.credentials?.clientId || "";
+      document.getElementById("chClientSecret").value = "";
+      document.getElementById("chCardTemplateId").value = c.config?.cardTemplateId || "";
+      document.getElementById("chCardContentKey").value = c.config?.cardContentKey || "content";
+      document.getElementById("chDesc").value = c.description || "";
+      document.getElementById("chAllowedConvs").value = (c.config?.allowedConversationIds || []).join(",");
+      document.getElementById("chAllowedSenders").value = (c.config?.allowedSenderIds || []).join(",");
+      document.getElementById("chAutoReplyGroups").checked = c.config?.autoReplyGroups !== false;
+      document.getElementById("chEnabled").checked = c.enabled !== false;
+      document.getElementById("workspace").scrollTo({ top: 0, behavior: "smooth" });
+    }
+
+    async function saveChannelForm() {
+      const name = document.getElementById("chName").value.trim();
+      const clientId = document.getElementById("chClientId").value.trim();
+      const clientSecret = document.getElementById("chClientSecret").value.trim();
+      if (!name) return toast("请填写通道名称", true);
+      if (!clientId) return toast("请填写钉钉 App Key", true);
+      if (!editingChannelId && !clientSecret) return toast("请填写钉钉 App Secret", true);
+
+      const allowedConversationIds = document.getElementById("chAllowedConvs").value.split(",").map((s) => s.trim()).filter(Boolean);
+      const allowedSenderIds = document.getElementById("chAllowedSenders").value.split(",").map((s) => s.trim()).filter(Boolean);
+      const payload = {
+        type: "dingtalk",
+        name,
+        description: document.getElementById("chDesc").value.trim() || undefined,
+        enabled: document.getElementById("chEnabled").checked,
+        credentials: {
+          clientId,
+          ...(clientSecret ? { clientSecret } : {}),
+        },
+        config: {
+          cardTemplateId: document.getElementById("chCardTemplateId").value.trim() || "",
+          cardContentKey: document.getElementById("chCardContentKey").value.trim() || "content",
+          allowedConversationIds,
+          allowedSenderIds,
+          autoReplyGroups: document.getElementById("chAutoReplyGroups").checked,
+        },
+      };
+      try {
+        if (editingChannelId) {
+          await api("/v1/admin/channels/" + encodeURIComponent(editingChannelId), {
+            method: "PUT",
+            body: JSON.stringify(payload),
+          });
+          toast("消息通道已更新");
+        } else {
+          await api("/v1/admin/channels", {
+            method: "POST",
+            body: JSON.stringify(payload),
+          });
+          toast("消息通道创建成功");
+        }
+        resetChannelForm();
+        await loadChannelsView();
+      } catch (e) { toast(e.message, true); }
+    }
+
+    async function loadChannelsView() {
+      const el = document.getElementById("channelsList");
+      try {
+        const data = await api("/v1/admin/channels");
+        channelsCache = data.channels || [];
+        if (!channelsCache.length) {
+          el.innerHTML = '<div class="muted">暂无消息通道，请在上方新建钉钉机器人通道。</div>';
+          return;
+        }
+        el.innerHTML = channelsCache.map((c) => \`
+          <div class="flat-row">
+            <div>
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                <strong>\${escapeHtml(c.name)}</strong>
+                <span class="badge-tag">钉钉 Stream</span>
+                \${channelStatusBadge(c.connectionStatus, c.lastError)}
+                \${c.boundAgentId
+                  ? '<span class="badge badge-healthy">已绑定 Agent：' + escapeHtml(c.boundAgentName || c.boundAgentId) + '</span>'
+                  : '<span class="badge badge-stopped">未绑定 Agent</span>'}
+              </div>
+              <div class="muted" style="margin-top:4px;">
+                AppKey: <span class="mono">\${escapeHtml(c.credentials?.clientId || "-")}</span>
+                · 已发现群/会话: <strong>\${c.groupCount ?? 0}</strong>
+                \${c.config?.cardTemplateId ? " · AI 卡片已配置" : " · Markdown 回复"}
+                \${c.lastError ? ' · <span style="color:var(--danger)">' + escapeHtml(c.lastError) + '</span>' : ""}
+              </div>
+            </div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+              <button class="sm" data-ch-id="\${escapeHtml(c.id)}" onclick="openChannelGroups(this.dataset.chId)">群管理 (\${c.groupCount ?? 0})</button>
+              \${c.boundAgentId ? '<button class="sm" data-ch-id="' + escapeHtml(c.id) + '" onclick="reconnectChannelById(this.dataset.chId)">重连</button>' : ""}
+              \${c.boundAgentId ? '<button class="sm" data-ch-id="' + escapeHtml(c.id) + '" onclick="unbindChannelById(this.dataset.chId, false)">解绑</button>' : ""}
+              <button class="sm" data-ch-id="\${escapeHtml(c.id)}" onclick="editChannelItem(this.dataset.chId)">编辑</button>
+              <button class="sm danger" data-ch-id="\${escapeHtml(c.id)}" onclick="deleteChannelById(this.dataset.chId)">删除</button>
+            </div>
+          </div>
+        \`).join("");
+      } catch (e) { el.innerHTML = '<div style="color:var(--danger)">' + escapeHtml(e.message) + '</div>'; }
+    }
+
+    async function reconnectChannelById(channelId) {
+      try {
+        await api("/v1/admin/channels/" + encodeURIComponent(channelId) + "/reconnect", { method: "POST", body: JSON.stringify({}) });
+        toast("重连指令已发送");
+        await loadChannelsView();
+      } catch (e) { toast(e.message, true); }
+    }
+
+    async function unbindChannelById(channelId, fromAgentDetail) {
+      if (!confirm("解绑后该通道将停止接收消息，之后可重新绑定给其他 Agent。确定解绑？")) return;
+      try {
+        await api("/v1/admin/channels/" + encodeURIComponent(channelId) + "/unbind", { method: "POST", body: JSON.stringify({}) });
+        toast("已解绑消息通道");
+        if (fromAgentDetail) await loadAgentBoundChannels();
+        else await loadChannelsView();
+      } catch (e) { toast(e.message, true); }
+    }
+
+    async function deleteChannelById(channelId) {
+      if (!confirm("确定删除该消息通道及其全部群记录？")) return;
+      try {
+        await api("/v1/admin/channels/" + encodeURIComponent(channelId), { method: "DELETE" });
+        toast("消息通道已删除");
+        if (activeGroupsChannelId === channelId) closeChannelGroups();
+        await loadChannelsView();
+      } catch (e) { toast(e.message, true); }
+    }
+
+    async function openChannelGroups(channelId) {
+      activeGroupsChannelId = channelId;
+      const ch = channelsCache.find((c) => c.id === channelId);
+      document.getElementById("channelGroupsTitle").textContent = "群管理 · " + (ch?.name || channelId);
+      document.getElementById("channelGroupsCard").classList.remove("hidden");
+      await reloadActiveChannelGroups();
+      document.getElementById("channelGroupsCard").scrollIntoView({ behavior: "smooth" });
+    }
+
+    function closeChannelGroups() {
+      activeGroupsChannelId = null;
+      document.getElementById("channelGroupsCard").classList.add("hidden");
+    }
+
+    async function reloadActiveChannelGroups() {
+      if (!activeGroupsChannelId) return;
+      const el = document.getElementById("channelGroupsTable");
+      try {
+        const data = await api("/v1/admin/channels/" + encodeURIComponent(activeGroupsChannelId) + "/groups");
+        const groups = data.groups || [];
+        if (!groups.length) {
+          el.innerHTML = '<div class="muted" style="padding:14px 0;">暂未发现任何群聊或单聊。将机器人拉进钉钉群并 @机器人 发一条消息，系统会自动分群建档。</div>';
+          return;
+        }
+        el.innerHTML = \`
+          <table>
+            <thead>
+              <tr>
+                <th>群名称 / 备注</th>
+                <th>类型</th>
+                <th>状态</th>
+                <th>消息数</th>
+                <th>最后活跃</th>
+                <th>操作</th>
+              </tr>
+            </thead>
+            <tbody>
+              \${groups.map((g) => \`
+                <tr>
+                  <td>
+                    <div style="font-weight:600;">\${escapeHtml(g.alias || g.title)}</div>
+                    \${g.alias ? '<div class="muted">原群名：' + escapeHtml(g.title) + '</div>' : ''}
+                    <div class="muted mono" style="font-size:11.5px;">ID: \${escapeHtml(g.conversationId.slice(0, 26))}\${g.conversationId.length > 26 ? "..." : ""}</div>
+                    \${g.responsePrompt ? '<div class="muted">专属提示词：' + escapeHtml(g.responsePrompt.slice(0, 40)) + '</div>' : ''}
+                  </td>
+                  <td><span class="badge-tag">\${g.conversationType === "group" ? "群聊" : "单聊"}</span></td>
+                  <td>\${g.enabled ? '<span class="badge badge-healthy">启用中</span>' : '<span class="badge badge-stopped">已静音</span>'}</td>
+                  <td>\${g.messageCount ?? 0}</td>
+                  <td class="muted">\${fmtDate(g.lastActiveAt)}</td>
+                  <td>
+                    <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                      <button class="sm" data-gid="\${escapeHtml(g.id)}" data-enabled="\${g.enabled ? "1" : "0"}" onclick="toggleGroupEnabled(this.dataset.gid, this.dataset.enabled !== '1')">\${g.enabled ? "静音" : "启用"}</button>
+                      <button class="sm" data-gid="\${escapeHtml(g.id)}" data-alias="\${escapeHtml(g.alias || "")}" data-prompt="\${escapeHtml(g.responsePrompt || "")}" onclick="editGroupMeta(this.dataset.gid, this.dataset.alias, this.dataset.prompt)">备注/提示词</button>
+                      <button class="sm" data-gid="\${escapeHtml(g.id)}" onclick="compactGroupSession(this.dataset.gid)">压缩</button>
+                      <button class="sm" data-gid="\${escapeHtml(g.id)}" onclick="resetGroupSession(this.dataset.gid)">重置会话</button>
+                      <button class="sm danger" data-gid="\${escapeHtml(g.id)}" onclick="deleteGroupRecord(this.dataset.gid)">删除</button>
+                    </div>
+                  </td>
+                </tr>
+              \`).join("")}
+            </tbody>
+          </table>
+        \`;
+      } catch (e) { el.innerHTML = '<div style="color:var(--danger)">' + escapeHtml(e.message) + '</div>'; }
+    }
+
+    async function toggleGroupEnabled(groupId, nextEnabled) {
+      if (!activeGroupsChannelId) return;
+      try {
+        await api("/v1/admin/channels/" + encodeURIComponent(activeGroupsChannelId) + "/groups/" + encodeURIComponent(groupId), {
+          method: "PUT",
+          body: JSON.stringify({ enabled: nextEnabled }),
+        });
+        toast(nextEnabled ? "已开启该群自动回复" : "已静音该群");
+        await reloadActiveChannelGroups();
+      } catch (e) { toast(e.message, true); }
+    }
+
+    async function editGroupMeta(groupId, curAlias, curPrompt) {
+      if (!activeGroupsChannelId) return;
+      const alias = prompt("群备注名（留空使用钉钉原群名）：", curAlias || "");
+      if (alias === null) return;
+      const responsePrompt = prompt("该群专属回答提示词（可选，留空不覆盖）：", curPrompt || "");
+      if (responsePrompt === null) return;
+      try {
+        await api("/v1/admin/channels/" + encodeURIComponent(activeGroupsChannelId) + "/groups/" + encodeURIComponent(groupId), {
+          method: "PUT",
+          body: JSON.stringify({ alias, responsePrompt }),
+        });
+        toast("群配置已更新");
+        await reloadActiveChannelGroups();
+      } catch (e) { toast(e.message, true); }
+    }
+
+    async function compactGroupSession(groupId) {
+      if (!activeGroupsChannelId) return;
+      try {
+        const res = await api("/v1/admin/channels/" + encodeURIComponent(activeGroupsChannelId) + "/groups/" + encodeURIComponent(groupId) + "/compact", {
+          method: "POST",
+          body: JSON.stringify({}),
+        });
+        toast("群上下文压缩：" + res.outcome + "（" + res.beforeTokens + " -> " + res.afterTokens + "）");
+      } catch (e) { toast(e.message, true); }
+    }
+
+    async function resetGroupSession(groupId) {
+      if (!activeGroupsChannelId) return;
+      if (!confirm("确定为该群重置会话？下一条消息将开启全新上下文。")) return;
+      try {
+        await api("/v1/admin/channels/" + encodeURIComponent(activeGroupsChannelId) + "/groups/" + encodeURIComponent(groupId) + "/reset-session", {
+          method: "POST",
+          body: JSON.stringify({}),
+        });
+        toast("群会话已重置");
+        await reloadActiveChannelGroups();
+      } catch (e) { toast(e.message, true); }
+    }
+
+    async function deleteGroupRecord(groupId) {
+      if (!activeGroupsChannelId) return;
+      if (!confirm("确定删除该群记录？")) return;
+      try {
+        await api("/v1/admin/channels/" + encodeURIComponent(activeGroupsChannelId) + "/groups/" + encodeURIComponent(groupId), {
+          method: "DELETE",
+        });
+        toast("群记录已删除");
+        await reloadActiveChannelGroups();
+        await loadChannelsView();
+      } catch (e) { toast(e.message, true); }
+    }
+
+    // ===== Agent Detail: Bound Channels =====
+    async function loadAgentBoundChannels() {
+      if (!currentAgent) return;
+      const listEl = document.getElementById("agentBoundChannelsList");
+      const selEl = document.getElementById("agentChannelBindSelect");
+      try {
+        const data = await api("/v1/admin/channels");
+        channelsCache = data.channels || [];
+        const boundToMe = channelsCache.filter((c) => c.boundAgentId === currentAgent.id);
+
+        const optionsHtml = ['<option value="">选择要关联的空闲消息通道...</option>'].concat(
+          channelsCache
+            .filter((c) => c.boundAgentId !== currentAgent.id)
+            .map((c) => {
+              const occupied = Boolean(c.boundAgentId);
+              const label = c.name + " (" + (c.credentials?.clientId || c.id) + ")" +
+                (occupied ? " — 已绑定至 " + (c.boundAgentName || c.boundAgentId) + "，不可再选" : " — 可用");
+              return '<option value="' + escapeHtml(c.id) + '" ' + (occupied ? "disabled" : "") + '>' + escapeHtml(label) + '</option>';
+            })
+        );
+        selEl.innerHTML = optionsHtml.join("");
+
+        if (!boundToMe.length) {
+          listEl.innerHTML = '<div class="muted">该 Agent 尚未关联任何消息通道。可从上方下拉框选择一个空闲通道进行绑定。</div>';
+          return;
+        }
+        listEl.innerHTML = boundToMe.map((c) => \`
+          <div class="flat-row">
+            <div>
+              <strong>\${escapeHtml(c.name)}</strong>
+              <span class="badge-tag" style="margin-left:6px;">钉钉 Stream</span>
+              \${channelStatusBadge(c.connectionStatus, c.lastError)}
+              <div class="muted" style="margin-top:3px;">AppKey: <span class="mono">\${escapeHtml(c.credentials?.clientId || "-")}</span> · 已发现群：\${c.groupCount ?? 0} 个</div>
+            </div>
+            <div style="display:flex;gap:8px;">
+              <button class="sm" data-ch-id="\${escapeHtml(c.id)}" onclick="navigate('channels'); setTimeout(() => openChannelGroups(this.dataset.chId), 150);">群管理 (\${c.groupCount ?? 0})</button>
+              <button class="sm danger" data-ch-id="\${escapeHtml(c.id)}" onclick="unbindChannelById(this.dataset.chId, true)">解绑</button>
+            </div>
+          </div>
+        \`).join("");
+      } catch (e) { listEl.innerHTML = '<div style="color:var(--danger)">' + escapeHtml(e.message) + '</div>'; }
+    }
+
+    async function bindSelectedChannelToCurrentAgent() {
+      if (!currentAgent) return;
+      const channelId = document.getElementById("agentChannelBindSelect").value;
+      if (!channelId) return toast("请先选择一个空闲的消息通道", true);
+      try {
+        await api("/v1/admin/channels/" + encodeURIComponent(channelId) + "/bind", {
+          method: "POST",
+          body: JSON.stringify({ agentId: currentAgent.id }),
+        });
+        toast("消息通道关联成功并已启动连接");
+        await loadAgentBoundChannels();
       } catch (e) { toast(e.message, true); }
     }
 

@@ -2,6 +2,8 @@ import type {
   AgentHarnessRecord,
   AgentVersionRecord,
   ArtifactRecord,
+  ChannelGroupRecord,
+  ChannelRecord,
   ClusterSignal,
   McpServerConfig,
   ModelSettings,
@@ -16,10 +18,12 @@ import { SecretCipher } from "../infra/crypto.ts";
 import {
   decryptAgentHarness,
   decryptAgentVersion,
+  decryptChannel,
   decryptMcpServer,
   decryptModelSettings,
   encryptAgentHarness,
   encryptAgentVersion,
+  encryptChannel,
   encryptMcpServer,
   encryptModelSettings,
   type ClusterSignalListener,
@@ -49,6 +53,8 @@ export class MemoryStateStore implements StateStore {
   private readonly spaces = new Map<string, SpaceRecord>();
   private readonly agents = new Map<string, AgentHarnessRecord>();
   private readonly agentVersions = new Map<string, AgentVersionRecord[]>();
+  private readonly channels = new Map<string, ChannelRecord>();
+  private readonly channelGroups = new Map<string, ChannelGroupRecord>();
   private modelSettings: ModelSettings | undefined;
 
   constructor(private readonly cipher = new SecretCipher()) {}
@@ -416,5 +422,63 @@ export class MemoryStateStore implements StateStore {
 
   async deleteAgentVersions(agentId: string): Promise<void> {
     this.agentVersions.delete(agentId);
+  }
+
+  async listChannels(): Promise<ChannelRecord[]> {
+    return [...this.channels.values()]
+      .map((c) => decryptChannel(clone(c), this.cipher))
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  }
+
+  async getChannel(channelId: string): Promise<ChannelRecord | undefined> {
+    const found = this.channels.get(channelId);
+    return found ? decryptChannel(clone(found), this.cipher) : undefined;
+  }
+
+  async saveChannel(channel: ChannelRecord): Promise<void> {
+    this.channels.set(channel.id, encryptChannel(clone(channel), this.cipher));
+  }
+
+  async deleteChannel(channelId: string): Promise<boolean> {
+    await this.deleteChannelGroupsByChannel(channelId);
+    return this.channels.delete(channelId);
+  }
+
+  async listChannelGroups(channelId: string): Promise<ChannelGroupRecord[]> {
+    return [...this.channelGroups.values()]
+      .filter((g) => g.channelId === channelId)
+      .sort((a, b) => b.lastActiveAt.localeCompare(a.lastActiveAt))
+      .map(clone);
+  }
+
+  async getChannelGroup(groupId: string): Promise<ChannelGroupRecord | undefined> {
+    const found = this.channelGroups.get(groupId);
+    return found ? clone(found) : undefined;
+  }
+
+  async getChannelGroupByConversation(
+    channelId: string,
+    conversationId: string,
+  ): Promise<ChannelGroupRecord | undefined> {
+    for (const g of this.channelGroups.values()) {
+      if (g.channelId === channelId && g.conversationId === conversationId) {
+        return clone(g);
+      }
+    }
+    return undefined;
+  }
+
+  async saveChannelGroup(group: ChannelGroupRecord): Promise<void> {
+    this.channelGroups.set(group.id, clone(group));
+  }
+
+  async deleteChannelGroup(groupId: string): Promise<boolean> {
+    return this.channelGroups.delete(groupId);
+  }
+
+  async deleteChannelGroupsByChannel(channelId: string): Promise<void> {
+    for (const [id, g] of this.channelGroups.entries()) {
+      if (g.channelId === channelId) this.channelGroups.delete(id);
+    }
   }
 }

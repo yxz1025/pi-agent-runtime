@@ -2,6 +2,8 @@ import type {
   AgentHarnessRecord,
   AgentVersionRecord,
   ArtifactRecord,
+  ChannelGroupRecord,
+  ChannelRecord,
   ClusterSignal,
   McpServerConfig,
   ModelSettings,
@@ -16,10 +18,12 @@ import { SecretCipher } from "../infra/crypto.ts";
 import {
   decryptAgentHarness,
   decryptAgentVersion,
+  decryptChannel,
   decryptMcpServer,
   decryptModelSettings,
   encryptAgentHarness,
   encryptAgentVersion,
+  encryptChannel,
   encryptMcpServer,
   encryptModelSettings,
   type ClusterSignalListener,
@@ -184,6 +188,24 @@ export class PostgresStateStore implements StateStore {
         UNIQUE(agent_id, version)
       );
       CREATE INDEX IF NOT EXISTS idx_ar_agent_versions_agent_id ON ar_agent_versions(agent_id, created_at DESC);
+
+      CREATE TABLE IF NOT EXISTS ar_channels (
+        id TEXT PRIMARY KEY,
+        bound_agent_id TEXT,
+        created_at TIMESTAMPTZ NOT NULL,
+        updated_at TIMESTAMPTZ NOT NULL,
+        data JSONB NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS ar_channel_groups (
+        id TEXT PRIMARY KEY,
+        channel_id TEXT NOT NULL,
+        conversation_id TEXT NOT NULL,
+        last_active_at TIMESTAMPTZ NOT NULL,
+        data JSONB NOT NULL,
+        UNIQUE(channel_id, conversation_id)
+      );
+      CREATE INDEX IF NOT EXISTS idx_ar_channel_groups_channel ON ar_channel_groups(channel_id, last_active_at DESC);
     `);
     this.pool = pool;
 
@@ -878,5 +900,113 @@ export class PostgresStateStore implements StateStore {
     await this.getPool().query("DELETE FROM ar_agent_versions WHERE agent_id = $1", [
       agentId,
     ]);
+  }
+
+  async listChannels(): Promise<ChannelRecord[]> {
+    const { rows } = await this.getPool().query<{ data: ChannelRecord }>(
+      "SELECT data FROM ar_channels ORDER BY created_at DESC",
+    );
+    return rows.map((row: { data: ChannelRecord }) =>
+      decryptChannel(row.data, this.cipher),
+    );
+  }
+
+  async getChannel(channelId: string): Promise<ChannelRecord | undefined> {
+    const { rows } = await this.getPool().query<{ data: ChannelRecord }>(
+      "SELECT data FROM ar_channels WHERE id = $1",
+      [channelId],
+    );
+    return rows[0]?.data ? decryptChannel(rows[0].data, this.cipher) : undefined;
+  }
+
+  async saveChannel(channel: ChannelRecord): Promise<void> {
+    const encrypted = encryptChannel(channel, this.cipher);
+    await this.getPool().query(
+      `
+        INSERT INTO ar_channels (id, bound_agent_id, created_at, updated_at, data)
+        VALUES ($1, $2, $3, $4, $5::jsonb)
+        ON CONFLICT (id) DO UPDATE SET
+          bound_agent_id = EXCLUDED.bound_agent_id,
+          updated_at = EXCLUDED.updated_at,
+          data = EXCLUDED.data
+      `,
+      [
+        channel.id,
+        channel.boundAgentId ?? null,
+        channel.createdAt,
+        channel.updatedAt,
+        JSON.stringify(encrypted),
+      ],
+    );
+  }
+
+  async deleteChannel(channelId: string): Promise<boolean> {
+    await this.deleteChannelGroupsByChannel(channelId);
+    const { rowCount } = await this.getPool().query(
+      "DELETE FROM ar_channels WHERE id = $1",
+      [channelId],
+    );
+    return (rowCount ?? 0) > 0;
+  }
+
+  async listChannelGroups(channelId: string): Promise<ChannelGroupRecord[]> {
+    const { rows } = await this.getPool().query<{ data: ChannelGroupRecord }>(
+      "SELECT data FROM ar_channel_groups WHERE channel_id = $1 ORDER BY last_active_at DESC",
+      [channelId],
+    );
+    return rows.map((row: { data: ChannelGroupRecord }) => row.data);
+  }
+
+  async getChannelGroup(groupId: string): Promise<ChannelGroupRecord | undefined> {
+    const { rows } = await this.getPool().query<{ data: ChannelGroupRecord }>(
+      "SELECT data FROM ar_channel_groups WHERE id = $1",
+      [groupId],
+    );
+    return rows[0]?.data;
+  }
+
+  async getChannelGroupByConversation(
+    channelId: string,
+    conversationId: string,
+  ): Promise<ChannelGroupRecord | undefined> {
+    const { rows } = await this.getPool().query<{ data: ChannelGroupRecord }>(
+      "SELECT data FROM ar_channel_groups WHERE channel_id = $1 AND conversation_id = $2",
+      [channelId, conversationId],
+    );
+    return rows[0]?.data;
+  }
+
+  async saveChannelGroup(group: ChannelGroupRecord): Promise<void> {
+    await this.getPool().query(
+      `
+        INSERT INTO ar_channel_groups (id, channel_id, conversation_id, last_active_at, data)
+        VALUES ($1, $2, $3, $4, $5::jsonb)
+        ON CONFLICT (channel_id, conversation_id) DO UPDATE SET
+          last_active_at = EXCLUDED.last_active_at,
+          data = EXCLUDED.data
+      `,
+      [
+        group.id,
+        group.channelId,
+        group.conversationId,
+        group.lastActiveAt,
+        JSON.stringify(group),
+      ],
+    );
+  }
+
+  async deleteChannelGroup(groupId: string): Promise<boolean> {
+    const { rowCount } = await this.getPool().query(
+      "DELETE FROM ar_channel_groups WHERE id = $1",
+      [groupId],
+    );
+    return (rowCount ?? 0) > 0;
+  }
+
+  async deleteChannelGroupsByChannel(channelId: string): Promise<void> {
+    await this.getPool().query(
+      "DELETE FROM ar_channel_groups WHERE channel_id = $1",
+      [channelId],
+    );
   }
 }

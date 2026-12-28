@@ -5,6 +5,8 @@ import type {
   AgentHarnessRecord,
   AgentVersionRecord,
   ArtifactRecord,
+  ChannelGroupRecord,
+  ChannelRecord,
   ClusterSignal,
   McpServerConfig,
   ModelSettings,
@@ -19,10 +21,12 @@ import { SecretCipher } from "../infra/crypto.ts";
 import {
   decryptAgentHarness,
   decryptAgentVersion,
+  decryptChannel,
   decryptMcpServer,
   decryptModelSettings,
   encryptAgentHarness,
   encryptAgentVersion,
+  encryptChannel,
   encryptMcpServer,
   encryptModelSettings,
   type ClusterSignalListener,
@@ -163,6 +167,24 @@ export class SqliteStateStore implements StateStore {
         UNIQUE(agent_id, version)
       );
       CREATE INDEX IF NOT EXISTS idx_agent_versions_agent_id ON agent_versions(agent_id, created_at DESC);
+
+      CREATE TABLE IF NOT EXISTS channels (
+        id TEXT PRIMARY KEY,
+        bound_agent_id TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        data TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS channel_groups (
+        id TEXT PRIMARY KEY,
+        channel_id TEXT NOT NULL,
+        conversation_id TEXT NOT NULL,
+        last_active_at TEXT NOT NULL,
+        data TEXT NOT NULL,
+        UNIQUE(channel_id, conversation_id)
+      );
+      CREATE INDEX IF NOT EXISTS idx_channel_groups_channel ON channel_groups(channel_id, last_active_at DESC);
     `);
     this.db = db;
   }
@@ -772,5 +794,106 @@ export class SqliteStateStore implements StateStore {
     this.getDb()
       .prepare("DELETE FROM agent_versions WHERE agent_id = ?")
       .run(agentId);
+  }
+
+  async listChannels(): Promise<ChannelRecord[]> {
+    const rows = this.getDb()
+      .prepare("SELECT data FROM channels ORDER BY created_at DESC")
+      .all() as { data: string }[];
+    return rows.map((row) =>
+      decryptChannel(JSON.parse(row.data) as ChannelRecord, this.cipher),
+    );
+  }
+
+  async getChannel(channelId: string): Promise<ChannelRecord | undefined> {
+    const row = this.getDb()
+      .prepare("SELECT data FROM channels WHERE id = ?")
+      .get(channelId) as { data: string } | undefined;
+    return row
+      ? decryptChannel(JSON.parse(row.data) as ChannelRecord, this.cipher)
+      : undefined;
+  }
+
+  async saveChannel(channel: ChannelRecord): Promise<void> {
+    const encrypted = encryptChannel(channel, this.cipher);
+    this.getDb()
+      .prepare(`
+        INSERT INTO channels (id, bound_agent_id, created_at, updated_at, data)
+        VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          bound_agent_id = excluded.bound_agent_id,
+          updated_at = excluded.updated_at,
+          data = excluded.data
+      `)
+      .run(
+        channel.id,
+        channel.boundAgentId ?? null,
+        channel.createdAt,
+        channel.updatedAt,
+        JSON.stringify(encrypted),
+      );
+  }
+
+  async deleteChannel(channelId: string): Promise<boolean> {
+    await this.deleteChannelGroupsByChannel(channelId);
+    const result = this.getDb()
+      .prepare("DELETE FROM channels WHERE id = ?")
+      .run(channelId);
+    return Number(result.changes) > 0;
+  }
+
+  async listChannelGroups(channelId: string): Promise<ChannelGroupRecord[]> {
+    const rows = this.getDb()
+      .prepare("SELECT data FROM channel_groups WHERE channel_id = ? ORDER BY last_active_at DESC")
+      .all(channelId) as { data: string }[];
+    return rows.map((row) => JSON.parse(row.data) as ChannelGroupRecord);
+  }
+
+  async getChannelGroup(groupId: string): Promise<ChannelGroupRecord | undefined> {
+    const row = this.getDb()
+      .prepare("SELECT data FROM channel_groups WHERE id = ?")
+      .get(groupId) as { data: string } | undefined;
+    return row ? (JSON.parse(row.data) as ChannelGroupRecord) : undefined;
+  }
+
+  async getChannelGroupByConversation(
+    channelId: string,
+    conversationId: string,
+  ): Promise<ChannelGroupRecord | undefined> {
+    const row = this.getDb()
+      .prepare("SELECT data FROM channel_groups WHERE channel_id = ? AND conversation_id = ?")
+      .get(channelId, conversationId) as { data: string } | undefined;
+    return row ? (JSON.parse(row.data) as ChannelGroupRecord) : undefined;
+  }
+
+  async saveChannelGroup(group: ChannelGroupRecord): Promise<void> {
+    this.getDb()
+      .prepare(`
+        INSERT INTO channel_groups (id, channel_id, conversation_id, last_active_at, data)
+        VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT(channel_id, conversation_id) DO UPDATE SET
+          last_active_at = excluded.last_active_at,
+          data = excluded.data
+      `)
+      .run(
+        group.id,
+        group.channelId,
+        group.conversationId,
+        group.lastActiveAt,
+        JSON.stringify(group),
+      );
+  }
+
+  async deleteChannelGroup(groupId: string): Promise<boolean> {
+    const result = this.getDb()
+      .prepare("DELETE FROM channel_groups WHERE id = ?")
+      .run(groupId);
+    return Number(result.changes) > 0;
+  }
+
+  async deleteChannelGroupsByChannel(channelId: string): Promise<void> {
+    this.getDb()
+      .prepare("DELETE FROM channel_groups WHERE channel_id = ?")
+      .run(channelId);
   }
 }

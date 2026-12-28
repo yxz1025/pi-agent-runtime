@@ -550,3 +550,99 @@ export interface UpdateAgentInput {
   changeNote?: string;
   publishNewVersion?: boolean;
 }
+
+// ── Message Channels & Auto-Discovered Groups ──
+
+export type ChannelType = "dingtalk";
+
+export type ChannelConnectionStatus =
+  | "connected"
+  | "connecting"
+  | "reconnecting"
+  | "disconnected"
+  | "error";
+
+export interface ChannelCredentials {
+  clientId: string;
+  clientSecret: string;
+}
+
+export interface ChannelSettingsConfig {
+  cardTemplateId?: string;
+  cardContentKey?: string;
+  allowedConversationIds?: string[];
+  allowedSenderIds?: string[];
+  autoReplyGroups?: boolean;
+}
+
+export interface ChannelRecord {
+  id: string;
+  type: ChannelType;
+  name: string;
+  description?: string;
+  enabled: boolean;
+  /** Exclusive 1-to-1 binding: a channel bound to an agent cannot be bound to another agent until unbound. */
+  boundAgentId?: string;
+  credentials: ChannelCredentials;
+  config: ChannelSettingsConfig;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SanitizedChannelRecord
+  extends Omit<ChannelRecord, "credentials"> {
+  credentials: {
+    clientId: string;
+    hasSecret: boolean;
+  };
+  connectionStatus: ChannelConnectionStatus;
+  lastError?: string;
+  boundAgentName?: string;
+  groupCount: number;
+}
+
+export interface CreateChannelInput {
+  type?: ChannelType;
+  name: string;
+  description?: string;
+  enabled?: boolean;
+  credentials: {
+    clientId: string;
+    clientSecret: string;
+  };
+  config?: ChannelSettingsConfig;
+}
+
+export interface UpdateChannelInput {
+  name?: string;
+  description?: string;
+  enabled?: boolean;
+  credentials?: {
+    clientId?: string;
+    clientSecret?: string;
+  };
+  config?: ChannelSettingsConfig;
+}
+
+export interface ChannelGroupRecord {
+  id: string;
+  channelId: string;
+  conversationId: string;
+  conversationType: "group" | "direct";
+  title: string;
+  alias?: string;
+  enabled: boolean;
+  sessionId: string;
+  responsePrompt?: string;
+  messageCount: number;
+  lastSenderName?: string;
+  lastActiveAt: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface UpdateChannelGroupInput {
+  alias?: string;
+  enabled?: boolean;
+  responsePrompt?: string;
+}

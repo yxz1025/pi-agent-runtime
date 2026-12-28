@@ -2,6 +2,8 @@ import type {
   AgentHarnessRecord,
   AgentVersionRecord,
   ArtifactRecord,
+  ChannelGroupRecord,
+  ChannelRecord,
   ClusterSignal,
   McpServerConfig,
   ModelSettings,
@@ -102,6 +104,22 @@ export interface StateStore {
   getAgentVersion(agentId: string, version: string): Promise<AgentVersionRecord | undefined>;
   saveAgentVersion(record: AgentVersionRecord): Promise<void>;
   deleteAgentVersions(agentId: string): Promise<void>;
+
+  // Message Channels & Groups
+  listChannels(): Promise<ChannelRecord[]>;
+  getChannel(channelId: string): Promise<ChannelRecord | undefined>;
+  saveChannel(channel: ChannelRecord): Promise<void>;
+  deleteChannel(channelId: string): Promise<boolean>;
+
+  listChannelGroups(channelId: string): Promise<ChannelGroupRecord[]>;
+  getChannelGroup(groupId: string): Promise<ChannelGroupRecord | undefined>;
+  getChannelGroupByConversation(
+    channelId: string,
+    conversationId: string,
+  ): Promise<ChannelGroupRecord | undefined>;
+  saveChannelGroup(group: ChannelGroupRecord): Promise<void>;
+  deleteChannelGroup(groupId: string): Promise<boolean>;
+  deleteChannelGroupsByChannel(channelId: string): Promise<void>;
 }
 
 export function encryptAgentHarness(
@@ -204,6 +222,36 @@ export function decryptModelSettings(
     };
   }
   return { ...settings, providers };
+}
+
+export function encryptChannel(
+  channel: ChannelRecord,
+  cipher: SecretCipher,
+): ChannelRecord {
+  return {
+    ...channel,
+    credentials: {
+      clientId: channel.credentials.clientId,
+      clientSecret: channel.credentials.clientSecret
+        ? cipher.encrypt(channel.credentials.clientSecret)
+        : "",
+    },
+  };
+}
+
+export function decryptChannel(
+  channel: ChannelRecord,
+  cipher: SecretCipher,
+): ChannelRecord {
+  return {
+    ...channel,
+    credentials: {
+      clientId: channel.credentials.clientId,
+      clientSecret: channel.credentials.clientSecret
+        ? cipher.decrypt(channel.credentials.clientSecret)
+        : "",
+    },
+  };
 }
 
 export function createStateStore(

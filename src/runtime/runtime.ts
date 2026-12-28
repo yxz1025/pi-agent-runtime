@@ -3,6 +3,7 @@ import {
   createArtifactStore,
   type ArtifactStore,
 } from "../artifacts/artifact-store.ts";
+import { ChannelManager } from "../channels/channel-manager.ts";
 import { loadConfig, type RuntimeConfig } from "../config.ts";
 import { RuntimeEventBus } from "../events/event-bus.ts";
 import { probeMcpServer } from "../mcp/mcp-client.ts";
@@ -28,9 +29,12 @@ import type {
   ApproveRunInput,
   ArtifactRecord,
   BuiltinToolName,
+  ChannelGroupRecord,
+  ChannelRecord,
   CompactionSummary,
   ContextBudgetEstimate,
   CreateAgentInput,
+  CreateChannelInput,
   CreateSessionInput,
   CreateSpaceInput,
   HostTool,
@@ -41,6 +45,7 @@ import type {
   RunRecord,
   SanitizedAgentHarnessConfigSnapshot,
   SanitizedAgentHarnessRecord,
+  SanitizedChannelRecord,
   SanitizedModelProviderSetting,
   SanitizedModelSettings,
   SessionRecord,
@@ -48,6 +53,8 @@ import type {
   SpaceRecord,
   StartRunInput,
   UpdateAgentInput,
+  UpdateChannelGroupInput,
+  UpdateChannelInput,
   UpdateModelSettingsInput,
 } from "../types.ts";
 import { RunExecutor } from "./executor.ts";
@@ -155,6 +162,7 @@ export class AgentRuntime {
   readonly mcps: McpRegistry;
   readonly events: RuntimeEventBus;
   readonly triggers: TriggerRegistry;
+  readonly channels: ChannelManager;
   private readonly executor: RunExecutor;
   private readonly cronScheduler: CronScheduler;
   private readonly hostTools = new Map<string, HostTool>();
@@ -188,6 +196,11 @@ export class AgentRuntime {
         ? this.startAgentRun(input.agentId, input)
         : this.startRun(input),
     );
+    this.channels = new ChannelManager(this.store, this.events, {
+      startAgentRun: (agentId, input) => this.startAgentRun(agentId, input),
+      compactSession: (sessionId, instructions) =>
+        this.compactSession(sessionId, instructions),
+    });
     this.cronScheduler = new CronScheduler(this.triggers, this.store);
   }
 
@@ -218,9 +231,11 @@ export class AgentRuntime {
     if (this.config.enableCronScheduler) {
       this.cronScheduler.start();
     }
+    await this.channels.init().catch(() => {});
   }
 
   async close(): Promise<void> {
+    await this.channels.close().catch(() => {});
     this.cronScheduler.stop();
     if (this.zombieReclaimTimer) {
       clearInterval(this.zombieReclaimTimer);
@@ -512,6 +527,16 @@ export class AgentRuntime {
   }
 
   async deleteAgent(agentId: string): Promise<boolean> {
+    // Unbind any message channels currently bound to this agent
+    const allChannels = await this.store.listChannels();
+    for (const ch of allChannels) {
+      if (ch.boundAgentId === agentId) {
+        ch.boundAgentId = undefined;
+        ch.updatedAt = new Date().toISOString();
+        await this.store.saveChannel(ch);
+        await this.channels.stopChannel(ch.id);
+      }
+    }
     await this.store.deleteAgentVersions(agentId);
     return this.store.deleteAgent(agentId);
   }
@@ -921,6 +946,233 @@ export class AgentRuntime {
 
   async destroySandbox(sessionId: string): Promise<void> {
     await this.sandbox.destroySandbox(sessionId);
+  }
+
+  // ===== Message Channels & Group Management =====
+
+  private async sanitizeChannel(
+    channel: ChannelRecord,
+  ): Promise<SanitizedChannelRecord> {
+    const { credentials, ...rest } = channel;
+    const live = this.channels.getStatus(channel.id);
+    const groups = await this.store.listChannelGroups(channel.id);
+    let boundAgentName: string | undefined;
+    if (channel.boundAgentId) {
+      const ag = await this.store.getAgent(channel.boundAgentId);
+      boundAgentName = ag?.name;
+    }
+    return {
+      ...rest,
+      credentials: {
+        clientId: credentials.clientId,
+        hasSecret: Boolean(credentials.clientSecret),
+      },
+      connectionStatus: live.status,
+      lastError: live.lastError,
+      boundAgentName,
+      groupCount: groups.length,
+    };
+  }
+
+  async listChannels(): Promise<SanitizedChannelRecord[]> {
+    const raw = await this.store.listChannels();
+    return Promise.all(raw.map((c) => this.sanitizeChannel(c)));
+  }
+
+  async createChannel(
+    input: CreateChannelInput,
+  ): Promise<SanitizedChannelRecord> {
+    const name = input.name?.trim();
+    if (!name) throw new Error("请填写消息通道名称");
+    const clientId = input.credentials?.clientId?.trim();
+    const clientSecret = input.credentials?.clientSecret?.trim();
+    if (!clientId || !clientSecret) {
+      throw new Error("请填写钉钉 App Key 和 App Secret");
+    }
+    const now = new Date().toISOString();
+    const record: ChannelRecord = {
+      id: `ch_${randomUUID().replace(/-/g, "").slice(0, 12)}`,
+      type: input.type ?? "dingtalk",
+      name,
+      description: input.description?.trim() || undefined,
+      enabled: input.enabled !== false,
+      credentials: { clientId, clientSecret },
+      config: {
+        cardTemplateId: input.config?.cardTemplateId?.trim() || undefined,
+        cardContentKey: input.config?.cardContentKey?.trim() || "content",
+        allowedConversationIds: input.config?.allowedConversationIds?.filter(Boolean),
+        allowedSenderIds: input.config?.allowedSenderIds?.filter(Boolean),
+        autoReplyGroups: input.config?.autoReplyGroups !== false,
+      },
+      createdAt: now,
+      updatedAt: now,
+    };
+    await this.store.saveChannel(record);
+    return this.sanitizeChannel(record);
+  }
+
+  async updateChannel(
+    channelId: string,
+    input: UpdateChannelInput,
+  ): Promise<SanitizedChannelRecord> {
+    const existing = await this.store.getChannel(channelId);
+    if (!existing) throw new Error(`Channel "${channelId}" not found.`);
+    const nextClientId =
+      input.credentials?.clientId !== undefined
+        ? input.credentials.clientId.trim() || existing.credentials.clientId
+        : existing.credentials.clientId;
+    const nextClientSecret =
+      input.credentials?.clientSecret !== undefined &&
+      input.credentials.clientSecret.trim() !== ""
+        ? input.credentials.clientSecret.trim()
+        : existing.credentials.clientSecret;
+
+    const updated: ChannelRecord = {
+      ...existing,
+      name:
+        input.name !== undefined
+          ? input.name.trim() || existing.name
+          : existing.name,
+      description:
+        input.description !== undefined
+          ? input.description.trim() || undefined
+          : existing.description,
+      enabled: input.enabled !== undefined ? input.enabled : existing.enabled,
+      credentials: {
+        clientId: nextClientId,
+        clientSecret: nextClientSecret,
+      },
+      config: input.config
+        ? {
+            ...existing.config,
+            ...input.config,
+            cardTemplateId:
+              input.config.cardTemplateId !== undefined
+                ? input.config.cardTemplateId.trim() || undefined
+                : existing.config.cardTemplateId,
+            cardContentKey:
+              input.config.cardContentKey !== undefined
+                ? input.config.cardContentKey.trim() || "content"
+                : existing.config.cardContentKey,
+          }
+        : existing.config,
+      updatedAt: new Date().toISOString(),
+    };
+    await this.store.saveChannel(updated);
+    await this.channels.syncChannel(channelId).catch(() => {});
+    return this.sanitizeChannel(updated);
+  }
+
+  async deleteChannel(channelId: string): Promise<boolean> {
+    await this.channels.stopChannel(channelId);
+    return this.store.deleteChannel(channelId);
+  }
+
+  async bindChannelToAgent(
+    channelId: string,
+    agentId: string,
+  ): Promise<SanitizedChannelRecord> {
+    const channel = await this.store.getChannel(channelId);
+    if (!channel) throw new Error(`Channel "${channelId}" not found.`);
+    const agent = await this.store.getAgent(agentId);
+    if (!agent) throw new Error(`Agent "${agentId}" not found.`);
+
+    // Strict exclusive 1-to-1 binding: cannot bind a channel already bound to another agent
+    if (channel.boundAgentId && channel.boundAgentId !== agentId) {
+      const boundAgent = await this.store.getAgent(channel.boundAgentId);
+      const boundLabel = boundAgent?.name ?? channel.boundAgentId;
+      throw new Error(
+        `CHANNEL_ALREADY_BOUND: 消息通道「${channel.name}」已绑定至 Agent「${boundLabel}」，不能再绑定其他 Agent，请先解绑。`,
+      );
+    }
+
+    channel.boundAgentId = agentId;
+    channel.updatedAt = new Date().toISOString();
+    await this.store.saveChannel(channel);
+    await this.channels.syncChannel(channelId).catch(() => {});
+    return this.sanitizeChannel(channel);
+  }
+
+  async unbindChannel(channelId: string): Promise<SanitizedChannelRecord> {
+    const channel = await this.store.getChannel(channelId);
+    if (!channel) throw new Error(`Channel "${channelId}" not found.`);
+    channel.boundAgentId = undefined;
+    channel.updatedAt = new Date().toISOString();
+    await this.store.saveChannel(channel);
+    await this.channels.stopChannel(channelId);
+    return this.sanitizeChannel(channel);
+  }
+
+  async reconnectChannel(channelId: string): Promise<SanitizedChannelRecord> {
+    const channel = await this.store.getChannel(channelId);
+    if (!channel) throw new Error(`Channel "${channelId}" not found.`);
+    await this.channels.syncChannel(channelId);
+    return this.sanitizeChannel(channel);
+  }
+
+  async listChannelGroups(channelId: string): Promise<ChannelGroupRecord[]> {
+    return this.store.listChannelGroups(channelId);
+  }
+
+  async updateChannelGroup(
+    channelId: string,
+    groupId: string,
+    input: UpdateChannelGroupInput,
+  ): Promise<ChannelGroupRecord> {
+    const group = await this.store.getChannelGroup(groupId);
+    if (!group || group.channelId !== channelId) {
+      throw new Error(`Channel group "${groupId}" not found.`);
+    }
+    const updated: ChannelGroupRecord = {
+      ...group,
+      alias:
+        input.alias !== undefined
+          ? input.alias.trim() || undefined
+          : group.alias,
+      enabled: input.enabled !== undefined ? input.enabled : group.enabled,
+      responsePrompt:
+        input.responsePrompt !== undefined
+          ? input.responsePrompt.trim() || undefined
+          : group.responsePrompt,
+      updatedAt: new Date().toISOString(),
+    };
+    await this.store.saveChannelGroup(updated);
+    return updated;
+  }
+
+  async resetChannelGroupSession(
+    channelId: string,
+    groupId: string,
+  ): Promise<ChannelGroupRecord> {
+    const group = await this.store.getChannelGroup(groupId);
+    if (!group || group.channelId !== channelId) {
+      throw new Error(`Channel group "${groupId}" not found.`);
+    }
+    group.sessionId = `sess_ch_${randomUUID().replace(/-/g, "").slice(0, 14)}`;
+    group.updatedAt = new Date().toISOString();
+    await this.store.saveChannelGroup(group);
+    return group;
+  }
+
+  async compactChannelGroupSession(
+    channelId: string,
+    groupId: string,
+    instructions?: string,
+  ): Promise<CompactionSummary> {
+    const group = await this.store.getChannelGroup(groupId);
+    if (!group || group.channelId !== channelId) {
+      throw new Error(`Channel group "${groupId}" not found.`);
+    }
+    return this.compactSession(group.sessionId, instructions);
+  }
+
+  async deleteChannelGroup(
+    channelId: string,
+    groupId: string,
+  ): Promise<boolean> {
+    const group = await this.store.getChannelGroup(groupId);
+    if (!group || group.channelId !== channelId) return false;
+    return this.store.deleteChannelGroup(groupId);
   }
 }
 

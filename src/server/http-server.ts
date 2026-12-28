@@ -11,6 +11,7 @@ import type {
   ApproveRunInput,
   CallerContext,
   CreateAgentInput,
+  CreateChannelInput,
   CreateSessionInput,
   CreateSpaceInput,
   InstallSkillPackageInput,
@@ -20,6 +21,8 @@ import type {
   StartRunInput,
   TriggerConfig,
   UpdateAgentInput,
+  UpdateChannelGroupInput,
+  UpdateChannelInput,
   UpdateModelSettingsInput,
   UpsertSkillInput,
 } from "../types.ts";
@@ -244,6 +247,107 @@ export async function startRuntimeHttpServer(
       // All other /v1/* endpoints require API key (when configured)
       if (!verifyApiKey(req, runtime.config.apiKey)) {
         return sendError(res, 401, "UNAUTHORIZED", "Invalid or missing Bearer API key.");
+      }
+
+      // ===== Admin: Message Channels & Groups =====
+      if (pathname === "/v1/admin/channels") {
+        if (method === "GET") {
+          const channels = await runtime.listChannels();
+          return sendJson(res, 200, { channels });
+        }
+        if (method === "POST") {
+          const { data } = await readJsonBody<CreateChannelInput>(req);
+          const created = await runtime.createChannel(data);
+          return sendJson(res, 201, created);
+        }
+      }
+      const adminChannelMatch = pathname.match(/^\/v1\/admin\/channels\/([^/]+)$/);
+      if (adminChannelMatch) {
+        const channelId = decodeURIComponent(adminChannelMatch[1]);
+        if (method === "PUT") {
+          const { data } = await readJsonBody<UpdateChannelInput>(req);
+          const updated = await runtime.updateChannel(channelId, data);
+          return sendJson(res, 200, updated);
+        }
+        if (method === "DELETE") {
+          const deleted = await runtime.deleteChannel(channelId);
+          return sendJson(res, deleted ? 200 : 404, { deleted });
+        }
+      }
+      const adminChannelBindMatch = pathname.match(
+        /^\/v1\/admin\/channels\/([^/]+)\/bind$/,
+      );
+      if (method === "POST" && adminChannelBindMatch) {
+        const channelId = decodeURIComponent(adminChannelBindMatch[1]);
+        const { data } = await readJsonBody<{ agentId?: string }>(req);
+        if (!data.agentId) {
+          return sendError(res, 400, "INVALID_INPUT", "agentId is required.");
+        }
+        const bound = await runtime.bindChannelToAgent(channelId, data.agentId);
+        return sendJson(res, 200, bound);
+      }
+      const adminChannelUnbindMatch = pathname.match(
+        /^\/v1\/admin\/channels\/([^/]+)\/unbind$/,
+      );
+      if (method === "POST" && adminChannelUnbindMatch) {
+        const channelId = decodeURIComponent(adminChannelUnbindMatch[1]);
+        const unbound = await runtime.unbindChannel(channelId);
+        return sendJson(res, 200, unbound);
+      }
+      const adminChannelReconnectMatch = pathname.match(
+        /^\/v1\/admin\/channels\/([^/]+)\/reconnect$/,
+      );
+      if (method === "POST" && adminChannelReconnectMatch) {
+        const channelId = decodeURIComponent(adminChannelReconnectMatch[1]);
+        const reconnected = await runtime.reconnectChannel(channelId);
+        return sendJson(res, 200, reconnected);
+      }
+      const adminChannelGroupsMatch = pathname.match(
+        /^\/v1\/admin\/channels\/([^/]+)\/groups$/,
+      );
+      if (method === "GET" && adminChannelGroupsMatch) {
+        const channelId = decodeURIComponent(adminChannelGroupsMatch[1]);
+        const groups = await runtime.listChannelGroups(channelId);
+        return sendJson(res, 200, { groups });
+      }
+      const adminChannelGroupItemMatch = pathname.match(
+        /^\/v1\/admin\/channels\/([^/]+)\/groups\/([^/]+)$/,
+      );
+      if (adminChannelGroupItemMatch) {
+        const channelId = decodeURIComponent(adminChannelGroupItemMatch[1]);
+        const groupId = decodeURIComponent(adminChannelGroupItemMatch[2]);
+        if (method === "PUT") {
+          const { data } = await readJsonBody<UpdateChannelGroupInput>(req);
+          const updated = await runtime.updateChannelGroup(channelId, groupId, data);
+          return sendJson(res, 200, updated);
+        }
+        if (method === "DELETE") {
+          const deleted = await runtime.deleteChannelGroup(channelId, groupId);
+          return sendJson(res, deleted ? 200 : 404, { deleted });
+        }
+      }
+      const adminChannelGroupResetMatch = pathname.match(
+        /^\/v1\/admin\/channels\/([^/]+)\/groups\/([^/]+)\/reset-session$/,
+      );
+      if (method === "POST" && adminChannelGroupResetMatch) {
+        const channelId = decodeURIComponent(adminChannelGroupResetMatch[1]);
+        const groupId = decodeURIComponent(adminChannelGroupResetMatch[2]);
+        const updated = await runtime.resetChannelGroupSession(channelId, groupId);
+        return sendJson(res, 200, updated);
+      }
+      const adminChannelGroupCompactMatch = pathname.match(
+        /^\/v1\/admin\/channels\/([^/]+)\/groups\/([^/]+)\/compact$/,
+      );
+      if (method === "POST" && adminChannelGroupCompactMatch) {
+        const channelId = decodeURIComponent(adminChannelGroupCompactMatch[1]);
+        const groupId = decodeURIComponent(adminChannelGroupCompactMatch[2]);
+        const { data } = await readJsonBody<{ instructions?: string }>(req);
+        const summary = await runtime.compactChannelGroupSession(
+          channelId,
+          groupId,
+          data.instructions,
+        );
+        return sendJson(res, 200, summary);
       }
 
       // ===== Admin: Spaces =====
@@ -686,8 +790,15 @@ export async function startRuntimeHttpServer(
       return sendError(res, 404, "NOT_FOUND", `Route ${method} ${pathname} not found.`);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
-      const status = message.includes("not found") ? 404 : 400;
-      return sendError(res, status, "REQUEST_ERROR", message);
+      const status = message.startsWith("CHANNEL_ALREADY_BOUND")
+        ? 409
+        : message.includes("not found")
+        ? 404
+        : 400;
+      const code = message.startsWith("CHANNEL_ALREADY_BOUND")
+        ? "CHANNEL_ALREADY_BOUND"
+        : "REQUEST_ERROR";
+      return sendError(res, status, code, message.replace(/^CHANNEL_ALREADY_BOUND:\s*/, ""));
     }
   });
 
