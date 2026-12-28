@@ -981,6 +981,10 @@ export const ADMIN_UI_HTML = `<!doctype html>
                     <div id="detailBoundMcps" style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px;"></div>
                   </div>
                 </div>
+                <div style="margin-top:12px;">
+                  <div class="info-item-label">已启用内置工具 (Built-in)</div>
+                  <div id="detailBoundBuiltins" style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px;"></div>
+                </div>
               </div>
 
               <div class="card">
@@ -1599,6 +1603,11 @@ return { total: Number(total.toFixed(2)), currency: 'CNY' };"></textarea>
         </div>
 
         <div class="field">
+          <label>内置工具 (Built-in Tools，按需开启)</label>
+          <div id="agBuiltinsPicker" class="check-list"></div>
+        </div>
+
+        <div class="field">
           <label>绑定自定义工具 (Tool，来自「工具管理」)</label>
           <div id="agToolsPicker" class="check-list"></div>
         </div>
@@ -2121,6 +2130,11 @@ return { total: Number(total.toFixed(2)), currency: 'CNY' };"></textarea>
       document.getElementById("detailBoundMcps").innerHTML = mcps.length
         ? mcps.map((m) => '<span class="badge-tag">🔌 ' + escapeHtml(m) + '</span>').join("")
         : '<span class="muted">未绑定 MCP 工具</span>';
+
+      const builtins = cfg.builtinTools || [];
+      document.getElementById("detailBoundBuiltins").innerHTML = builtins.length
+        ? builtins.map((b) => '<span class="badge-tag">⚡ ' + escapeHtml(b) + '</span>').join("")
+        : '<span class="muted">未启用内置工具</span>';
 
       const envKeys = cfg.envVarKeys || [];
       document.getElementById("detailEnvVars").innerHTML = envKeys.length
@@ -3116,6 +3130,23 @@ print(resp.json()["outputText"])\`;
         ? skillsCache.map((s) => '<label class="check-item"><input type="checkbox" value="' + escapeHtml(s.name) + '" ' + (selectedSkills.has(s.name) ? "checked" : "") + ' /> ' + escapeHtml(s.name) + '</label>').join("")
         : '<span class="muted">暂无可用 Skill，请先在「Skill 管理」中安装</span>';
 
+      const BUILTIN_TOOL_CATALOG = [
+        { id: "web_search", label: "web_search (联网搜索)" },
+        { id: "web_fetch", label: "web_fetch (网页抓取)" },
+        { id: "memory_write", label: "memory_write (写长期记忆)" },
+        { id: "memory_recall", label: "memory_recall (查长期记忆)" },
+        { id: "consult_agent", label: "consult_agent (协同其他Agent)" },
+        { id: "subagent", label: "subagent (派生子Agent)" },
+        { id: "http_request", label: "http_request (HTTP请求)" },
+        { id: "read_skill", label: "read_skill (读取Skill)" },
+        { id: "dispatch_webhook", label: "dispatch_webhook (触发Webhook)" },
+      ];
+      const defaultBuiltins = BUILTIN_TOOL_CATALOG.map((b) => b.id);
+      const selectedBuiltins = new Set(cfg.builtinTools && cfg.builtinTools.length ? cfg.builtinTools : defaultBuiltins);
+      document.getElementById("agBuiltinsPicker").innerHTML = BUILTIN_TOOL_CATALOG
+        .map((b) => '<label class="check-item"><input type="checkbox" value="' + escapeHtml(b.id) + '" ' + (selectedBuiltins.has(b.id) ? "checked" : "") + ' /> ' + escapeHtml(b.label) + '</label>')
+        .join("");
+
       const selectedTools = new Set(cfg.customToolIds || []);
       document.getElementById("agToolsPicker").innerHTML = customToolsCache.length
         ? customToolsCache.map((t) => '<label class="check-item"><input type="checkbox" value="' + escapeHtml(t.id) + '" ' + (selectedTools.has(t.id) ? "checked" : "") + ' /> ' + escapeHtml(t.name) + ' <span class="muted">(' + escapeHtml(t.kind) + ')</span></label>').join("")
@@ -3145,6 +3176,7 @@ print(resp.json()["outputText"])\`;
       if (!name) return toast("请填写 Agent 名称", true);
 
       const skillNames = Array.from(document.querySelectorAll("#agSkillsPicker input:checked")).map((i) => i.value);
+      const builtinTools = Array.from(document.querySelectorAll("#agBuiltinsPicker input:checked")).map((i) => i.value);
       const customToolIds = Array.from(document.querySelectorAll("#agToolsPicker input:checked")).map((i) => i.value);
       const mcpServerIds = Array.from(document.querySelectorAll("#agMcpsPicker input:checked")).map((i) => i.value);
 
@@ -3169,6 +3201,7 @@ print(resp.json()["outputText"])\`;
         thinkingLevel: document.getElementById("agThinking").value,
         systemPrompt: document.getElementById("agSystemPrompt").value,
         skillNames,
+        builtinTools,
         customToolIds,
         mcpServerIds,
         envVars,

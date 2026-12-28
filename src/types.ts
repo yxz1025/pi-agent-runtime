@@ -131,6 +131,12 @@ export type BuiltinToolName =
   | "dispatch_webhook"
   | "wait_external_task"
   | "read_skill"
+  | "web_search"
+  | "web_fetch"
+  | "memory_write"
+  | "memory_recall"
+  | "consult_agent"
+  | "subagent"
   | "sandbox_exec"
   | "sandbox_read_file"
   | "sandbox_write_file"
@@ -744,4 +750,18 @@ export interface UpdateCustomToolInput {
   script?: CustomToolScriptConfig;
   timeoutMs?: number;
   exposure?: "immediate" | "deferred";
+}
+
+// ── Agent Long-Term Memory ──
+
+export interface AgentMemoryRecord {
+  id: string;
+  spaceId?: string;
+  agentId: string;
+  key?: string;
+  category?: string;
+  content: string;
+  tags: string[];
+  createdAt: string;
+  updatedAt: string;
 }

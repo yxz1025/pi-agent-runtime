@@ -74,6 +74,12 @@ const DEFAULT_BUILTIN_TOOLS: BuiltinToolName[] = [
   "dispatch_webhook",
   "wait_external_task",
   "read_skill",
+  "web_search",
+  "web_fetch",
+  "memory_write",
+  "memory_recall",
+  "consult_agent",
+  "subagent",
 ];
 
 export const DEFAULT_SPACE_ID = "space_default";
@@ -1378,6 +1384,14 @@ export class AgentRuntime {
 
   async deleteCustomTool(toolId: string): Promise<boolean> {
     return this.store.deleteCustomTool(toolId);
+  }
+
+  async listAgentMemories(agentId: string, query?: string, limit = 50) {
+    return this.store.listAgentMemories({ agentId, query, limit });
+  }
+
+  async deleteAgentMemory(memoryId: string): Promise<boolean> {
+    return this.store.deleteAgentMemory(memoryId);
   }
 
   async testCustomTool(

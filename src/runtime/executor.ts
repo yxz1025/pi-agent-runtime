@@ -611,6 +611,8 @@ export class RunExecutor {
         mcpTools.push(...connected.tools);
       }
 
+      const effectiveCustomToolIds = input.customTools ?? session.customTools ?? [];
+      const delegationDepth = Number(input.metadata?._delegationDepth ?? 0);
       const builtinTools = createBuiltinTools({
         enabledTools: effectiveBuiltinTools,
         skillRegistry: this.skillRegistry,
@@ -624,10 +626,96 @@ export class RunExecutor {
           dispatchSignedWebhook(url, payload, {
             secret: this.config.webhookSecret,
           }),
+        store: this.store,
+        spaceId: session.spaceId,
+        agentId: session.agentId,
+        sessionId: session.id,
+        delegationDepth,
+        listPeerAgents: async () => {
+          const all = await this.store.listAgents({
+            spaceId: session.spaceId,
+            status: "healthy",
+          });
+          return all
+            .filter((a) => a.id !== session.agentId)
+            .map((a) => ({ id: a.id, name: a.name, description: a.description }));
+        },
+        consultAgent: async (targetIdOrName, question) => {
+          const peers = await this.store.listAgents({
+            spaceId: session.spaceId,
+            status: "healthy",
+          });
+          const target = peers.find(
+            (a) =>
+              a.id !== session.agentId &&
+              (a.id === targetIdOrName || a.name === targetIdOrName),
+          );
+          if (!target) {
+            throw new Error(`未在当前空间找到可协同的 Agent「${targetIdOrName}」`);
+          }
+          const subRun = await this.startRun({
+            spaceId: target.spaceId,
+            agentId: target.id,
+            agentVersion: target.activeVersion,
+            mode: "sync",
+            agent: {
+              provider: target.config.modelProvider,
+              model: target.config.modelId,
+              thinkingLevel: target.config.thinkingLevel,
+              systemPrompt: target.config.systemPrompt,
+            },
+            skills: target.config.skillNames,
+            mcpServers: target.config.mcpServerIds,
+            customTools: target.config.customToolIds ?? [],
+            builtinTools: target.config.builtinTools,
+            toolPolicy: target.config.toolPolicy,
+            contextPolicy: target.config.contextPolicy,
+            input: { prompt: question },
+            callerContext: input.callerContext,
+            metadata: {
+              _delegationDepth: delegationDepth + 1,
+              _consultedBy: session.agentId ?? session.id,
+            },
+          });
+          if (subRun.status === "failed") {
+            throw new Error(subRun.error?.message || "协同 Agent 执行失败");
+          }
+          return {
+            agentName: target.name,
+            answer: subRun.outputText || "(无回复内容)",
+          };
+        },
+        runSubagent: async (task, subSystemPrompt) => {
+          const subRun = await this.startRun({
+            spaceId: session.spaceId,
+            agentId: session.agentId,
+            agentVersion: session.agentVersion,
+            mode: "sync",
+            agent: {
+              ...effectiveAgent,
+              ...(subSystemPrompt ? { systemPrompt: subSystemPrompt } : {}),
+            },
+            skills: effectiveSkillNames,
+            mcpServers: effectiveMcpIds,
+            customTools: effectiveCustomToolIds,
+            builtinTools: effectiveBuiltinTools,
+            toolPolicy: effectiveToolPolicy,
+            contextPolicy: session.contextPolicy,
+            input: { prompt: task },
+            callerContext: input.callerContext,
+            metadata: {
+              _delegationDepth: delegationDepth + 1,
+              _parentRunId: run.id,
+            },
+          });
+          if (subRun.status === "failed") {
+            throw new Error(subRun.error?.message || "子 Agent 执行失败");
+          }
+          return { output: subRun.outputText || "(无回复内容)" };
+        },
       });
 
       // Load online Custom Tools attached to this session/run
-      const effectiveCustomToolIds = input.customTools ?? session.customTools ?? [];
       const customToolRecords = [];
       for (const toolId of effectiveCustomToolIds) {
         const rec = await this.store.getCustomTool(toolId);

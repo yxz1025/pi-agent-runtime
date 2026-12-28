@@ -512,6 +512,24 @@ export async function startRuntimeHttpServer(
         return sendJson(res, 200, { runs });
       }
 
+      const adminAgentMemoriesMatch = pathname.match(
+        /^\/v1\/admin\/agents\/([^/]+)\/memories$/,
+      );
+      if (method === "GET" && adminAgentMemoriesMatch) {
+        const agentId = decodeURIComponent(adminAgentMemoriesMatch[1]);
+        const q = url.searchParams.get("q") ?? undefined;
+        const memories = await runtime.listAgentMemories(agentId, q);
+        return sendJson(res, 200, { memories });
+      }
+      const adminAgentMemoryItemMatch = pathname.match(
+        /^\/v1\/admin\/agents\/([^/]+)\/memories\/([^/]+)$/,
+      );
+      if (method === "DELETE" && adminAgentMemoryItemMatch) {
+        const memoryId = decodeURIComponent(adminAgentMemoryItemMatch[2]);
+        const deleted = await runtime.deleteAgentMemory(memoryId);
+        return sendJson(res, deleted ? 200 : 404, { deleted });
+      }
+
       const adminAgentTriggersMatch = pathname.match(
         /^\/v1\/admin\/agents\/([^/]+)\/triggers$/,
       );

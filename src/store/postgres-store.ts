@@ -1,5 +1,6 @@
 import type {
   AgentHarnessRecord,
+  AgentMemoryRecord,
   AgentVersionRecord,
   ArtifactRecord,
   ChannelGroupRecord,
@@ -216,6 +217,16 @@ export class PostgresStateStore implements StateStore {
         updated_at TIMESTAMPTZ NOT NULL,
         data JSONB NOT NULL
       );
+
+      CREATE TABLE IF NOT EXISTS ar_agent_memories (
+        id TEXT PRIMARY KEY,
+        agent_id TEXT NOT NULL,
+        space_id TEXT,
+        mem_key TEXT,
+        updated_at TIMESTAMPTZ NOT NULL,
+        data JSONB NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_ar_agent_memories_agent ON ar_agent_memories(agent_id, updated_at DESC);
     `);
     this.pool = pool;
 
@@ -1061,6 +1072,76 @@ export class PostgresStateStore implements StateStore {
     const { rowCount } = await this.getPool().query(
       "DELETE FROM ar_custom_tools WHERE id = $1",
       [toolId],
+    );
+    return (rowCount ?? 0) > 0;
+  }
+
+  async listAgentMemories(opts: {
+    spaceId?: string;
+    agentId?: string;
+    query?: string;
+    limit?: number;
+  }): Promise<AgentMemoryRecord[]> {
+    const clauses: string[] = [];
+    const params: unknown[] = [];
+    if (opts.agentId) {
+      params.push(opts.agentId);
+      clauses.push(`agent_id = $${params.length}`);
+    }
+    if (opts.spaceId) {
+      params.push(opts.spaceId);
+      clauses.push(`space_id = $${params.length}`);
+    }
+    const where = clauses.length ? `WHERE ${clauses.join(" AND ")}` : "";
+    const { rows } = await this.getPool().query<{ data: AgentMemoryRecord }>(
+      `SELECT data FROM ar_agent_memories ${where} ORDER BY updated_at DESC LIMIT 200`,
+      params,
+    );
+    const q = opts.query?.trim().toLowerCase();
+    const limit = opts.limit ?? 50;
+    return rows
+      .map((r: { data: AgentMemoryRecord }) => r.data)
+      .filter(
+        (m: AgentMemoryRecord) =>
+          !q ||
+          m.content.toLowerCase().includes(q) ||
+          (m.key ?? "").toLowerCase().includes(q) ||
+          (m.category ?? "").toLowerCase().includes(q) ||
+          m.tags.some((t) => t.toLowerCase().includes(q)),
+      )
+      .slice(0, limit);
+  }
+
+  async saveAgentMemory(record: AgentMemoryRecord): Promise<void> {
+    if (record.key) {
+      await this.getPool().query(
+        "DELETE FROM ar_agent_memories WHERE agent_id = $1 AND mem_key = $2 AND id <> $3",
+        [record.agentId, record.key, record.id],
+      );
+    }
+    await this.getPool().query(
+      `
+        INSERT INTO ar_agent_memories (id, agent_id, space_id, mem_key, updated_at, data)
+        VALUES ($1, $2, $3, $4, $5, $6::jsonb)
+        ON CONFLICT (id) DO UPDATE SET
+          updated_at = EXCLUDED.updated_at,
+          data = EXCLUDED.data
+      `,
+      [
+        record.id,
+        record.agentId,
+        record.spaceId ?? null,
+        record.key ?? null,
+        record.updatedAt,
+        JSON.stringify(record),
+      ],
+    );
+  }
+
+  async deleteAgentMemory(memoryId: string): Promise<boolean> {
+    const { rowCount } = await this.getPool().query(
+      "DELETE FROM ar_agent_memories WHERE id = $1",
+      [memoryId],
     );
     return (rowCount ?? 0) > 0;
   }

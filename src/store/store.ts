@@ -1,5 +1,6 @@
 import type {
   AgentHarnessRecord,
+  AgentMemoryRecord,
   AgentVersionRecord,
   ArtifactRecord,
   ChannelGroupRecord,
@@ -127,6 +128,16 @@ export interface StateStore {
   getCustomTool(toolId: string): Promise<CustomToolRecord | undefined>;
   saveCustomTool(tool: CustomToolRecord): Promise<void>;
   deleteCustomTool(toolId: string): Promise<boolean>;
+
+  // Agent Long-Term Memory
+  listAgentMemories(opts: {
+    spaceId?: string;
+    agentId?: string;
+    query?: string;
+    limit?: number;
+  }): Promise<AgentMemoryRecord[]>;
+  saveAgentMemory(record: AgentMemoryRecord): Promise<void>;
+  deleteAgentMemory(memoryId: string): Promise<boolean>;
 }
 
 export function encryptAgentHarness(

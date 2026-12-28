@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type {
   AgentHarnessRecord,
+  AgentMemoryRecord,
   AgentVersionRecord,
   ArtifactRecord,
   ChannelGroupRecord,
@@ -195,6 +196,16 @@ export class SqliteStateStore implements StateStore {
         updated_at TEXT NOT NULL,
         data TEXT NOT NULL
       );
+
+      CREATE TABLE IF NOT EXISTS agent_memories (
+        id TEXT PRIMARY KEY,
+        agent_id TEXT NOT NULL,
+        space_id TEXT,
+        mem_key TEXT,
+        updated_at TEXT NOT NULL,
+        data TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_agent_memories_agent ON agent_memories(agent_id, updated_at DESC);
     `);
     this.db = db;
   }
@@ -942,6 +953,66 @@ export class SqliteStateStore implements StateStore {
     const result = this.getDb()
       .prepare("DELETE FROM custom_tools WHERE id = ?")
       .run(toolId);
+    return Number(result.changes) > 0;
+  }
+
+  async listAgentMemories(opts: {
+    spaceId?: string;
+    agentId?: string;
+    query?: string;
+    limit?: number;
+  }): Promise<AgentMemoryRecord[]> {
+    const rows = opts.agentId
+      ? (this.getDb()
+          .prepare("SELECT data FROM agent_memories WHERE agent_id = ? ORDER BY updated_at DESC")
+          .all(opts.agentId) as { data: string }[])
+      : (this.getDb()
+          .prepare("SELECT data FROM agent_memories ORDER BY updated_at DESC")
+          .all() as { data: string }[]);
+    const q = opts.query?.trim().toLowerCase();
+    const limit = opts.limit ?? 50;
+    return rows
+      .map((r) => JSON.parse(r.data) as AgentMemoryRecord)
+      .filter((m) => !opts.spaceId || m.spaceId === opts.spaceId)
+      .filter(
+        (m) =>
+          !q ||
+          m.content.toLowerCase().includes(q) ||
+          (m.key ?? "").toLowerCase().includes(q) ||
+          (m.category ?? "").toLowerCase().includes(q) ||
+          m.tags.some((t) => t.toLowerCase().includes(q)),
+      )
+      .slice(0, limit);
+  }
+
+  async saveAgentMemory(record: AgentMemoryRecord): Promise<void> {
+    if (record.key) {
+      this.getDb()
+        .prepare("DELETE FROM agent_memories WHERE agent_id = ? AND mem_key = ? AND id != ?")
+        .run(record.agentId, record.key, record.id);
+    }
+    this.getDb()
+      .prepare(`
+        INSERT INTO agent_memories (id, agent_id, space_id, mem_key, updated_at, data)
+        VALUES (?, ?, ?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          updated_at = excluded.updated_at,
+          data = excluded.data
+      `)
+      .run(
+        record.id,
+        record.agentId,
+        record.spaceId ?? null,
+        record.key ?? null,
+        record.updatedAt,
+        JSON.stringify(record),
+      );
+  }
+
+  async deleteAgentMemory(memoryId: string): Promise<boolean> {
+    const result = this.getDb()
+      .prepare("DELETE FROM agent_memories WHERE id = ?")
+      .run(memoryId);
     return Number(result.changes) > 0;
   }
 }

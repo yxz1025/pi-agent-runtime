@@ -1,5 +1,6 @@
 import type {
   AgentHarnessRecord,
+  AgentMemoryRecord,
   AgentVersionRecord,
   ArtifactRecord,
   ChannelGroupRecord,
@@ -59,6 +60,7 @@ export class MemoryStateStore implements StateStore {
   private readonly channels = new Map<string, ChannelRecord>();
   private readonly channelGroups = new Map<string, ChannelGroupRecord>();
   private readonly customTools = new Map<string, CustomToolRecord>();
+  private readonly memories = new Map<string, AgentMemoryRecord>();
   private modelSettings: ModelSettings | undefined;
 
   constructor(private readonly cipher = new SecretCipher()) {}
@@ -503,5 +505,44 @@ export class MemoryStateStore implements StateStore {
 
   async deleteCustomTool(toolId: string): Promise<boolean> {
     return this.customTools.delete(toolId);
+  }
+
+  async listAgentMemories(opts: {
+    spaceId?: string;
+    agentId?: string;
+    query?: string;
+    limit?: number;
+  }): Promise<AgentMemoryRecord[]> {
+    const q = opts.query?.trim().toLowerCase();
+    const limit = opts.limit ?? 50;
+    return [...this.memories.values()]
+      .filter((m) => !opts.spaceId || m.spaceId === opts.spaceId)
+      .filter((m) => !opts.agentId || m.agentId === opts.agentId)
+      .filter(
+        (m) =>
+          !q ||
+          m.content.toLowerCase().includes(q) ||
+          (m.key ?? "").toLowerCase().includes(q) ||
+          (m.category ?? "").toLowerCase().includes(q) ||
+          m.tags.some((t) => t.toLowerCase().includes(q)),
+      )
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+      .slice(0, limit)
+      .map(clone);
+  }
+
+  async saveAgentMemory(record: AgentMemoryRecord): Promise<void> {
+    if (record.key) {
+      for (const [id, existing] of this.memories.entries()) {
+        if (existing.agentId === record.agentId && existing.key === record.key && id !== record.id) {
+          this.memories.delete(id);
+        }
+      }
+    }
+    this.memories.set(record.id, clone(record));
+  }
+
+  async deleteAgentMemory(memoryId: string): Promise<boolean> {
+    return this.memories.delete(memoryId);
   }
 }
