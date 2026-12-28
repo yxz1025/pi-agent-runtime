@@ -168,6 +168,7 @@ export class AgentRuntime {
   private readonly hostTools = new Map<string, HostTool>();
   private unsubscribeClusterSignals: (() => void) | undefined;
   private zombieReclaimTimer: NodeJS.Timeout | undefined;
+  private sessionTtlSweeperTimer: NodeJS.Timeout | undefined;
 
   constructor(config: RuntimeConfig, customStore?: StateStore) {
     this.config = config;
@@ -196,11 +197,16 @@ export class AgentRuntime {
         ? this.startAgentRun(input.agentId, input)
         : this.startRun(input),
     );
-    this.channels = new ChannelManager(this.store, this.events, {
-      startAgentRun: (agentId, input) => this.startAgentRun(agentId, input),
-      compactSession: (sessionId, instructions) =>
-        this.compactSession(sessionId, instructions),
-    });
+    this.channels = new ChannelManager(
+      this.store,
+      this.events,
+      {
+        startAgentRun: (agentId, input) => this.startAgentRun(agentId, input),
+        compactSession: (sessionId, instructions) =>
+          this.compactSession(sessionId, instructions),
+      },
+      this.config.instanceId,
+    );
     this.cronScheduler = new CronScheduler(this.triggers, this.store);
   }
 
@@ -228,6 +234,12 @@ export class AgentRuntime {
     }, Math.max(10_000, Math.floor(this.config.runLeaseMs / 2)));
     this.zombieReclaimTimer.unref?.();
 
+    // Periodic sweep to archive sessions exceeding their Agent's sessionTtlSec
+    this.sessionTtlSweeperTimer = setInterval(() => {
+      void this.reclaimExpiredSessions().catch(() => {});
+    }, 5 * 60_000);
+    this.sessionTtlSweeperTimer.unref?.();
+
     if (this.config.enableCronScheduler) {
       this.cronScheduler.start();
     }
@@ -240,6 +252,10 @@ export class AgentRuntime {
     if (this.zombieReclaimTimer) {
       clearInterval(this.zombieReclaimTimer);
       this.zombieReclaimTimer = undefined;
+    }
+    if (this.sessionTtlSweeperTimer) {
+      clearInterval(this.sessionTtlSweeperTimer);
+      this.sessionTtlSweeperTimer = undefined;
     }
     this.unsubscribeClusterSignals?.();
     this.unsubscribeClusterSignals = undefined;
@@ -764,11 +780,39 @@ export class AgentRuntime {
     return this.executor.cancelRun(runId);
   }
 
+  async reclaimExpiredSessions(): Promise<number> {
+    const agents = await this.store.listAgents();
+    const nowMs = Date.now();
+    let archivedCount = 0;
+    for (const agent of agents) {
+      const ttlSec = agent.config.resources.sessionTtlSec;
+      if (!ttlSec || ttlSec <= 0) continue;
+      const sessions = await this.store.listSessions({
+        agentId: agent.id,
+        includeArchived: false,
+        limit: 500,
+      });
+      for (const sess of sessions) {
+        const updatedMs = Date.parse(sess.updatedAt);
+        if (Number.isFinite(updatedMs) && nowMs - updatedMs >= ttlSec * 1000) {
+          sess.archived = true;
+          sess.updatedAt = new Date(nowMs).toISOString();
+          await this.store.saveSession(sess);
+          await this.sandbox.destroySandbox(sess.id).catch(() => {});
+          archivedCount++;
+        }
+      }
+    }
+    return archivedCount;
+  }
+
   // ===== MCP Health =====
 
-  async listSanitizedMcpServers() {
+  async listSanitizedMcpServers(spaceId?: string) {
     const servers = await this.mcps.list();
-    return servers.map(sanitizeMcpServer);
+    return servers
+      .filter((s) => !spaceId || !s.spaceId || s.spaceId === spaceId)
+      .map(sanitizeMcpServer);
   }
 
   async upsertMcpServer(server: McpServerConfig): Promise<void> {
@@ -820,12 +864,13 @@ export class AgentRuntime {
     };
   }
 
-  async getSanitizedModelSettings(): Promise<
+  async getSanitizedModelSettings(spaceId?: string): Promise<
     SanitizedModelSettings & { presets: typeof BUILTIN_MODEL_PRESETS }
   > {
     const raw = await this.getModelSettings();
     const providers: Record<string, SanitizedModelProviderSetting> = {};
     for (const [key, item] of Object.entries(raw.providers)) {
+      if (spaceId && item.spaceId && item.spaceId !== spaceId) continue;
       const { apiKey, ...rest } = item;
       providers[key] = { ...rest, hasApiKey: Boolean(apiKey) };
     }
@@ -974,9 +1019,12 @@ export class AgentRuntime {
     };
   }
 
-  async listChannels(): Promise<SanitizedChannelRecord[]> {
+  async listChannels(spaceId?: string): Promise<SanitizedChannelRecord[]> {
     const raw = await this.store.listChannels();
-    return Promise.all(raw.map((c) => this.sanitizeChannel(c)));
+    const filtered = raw.filter(
+      (c) => !spaceId || !c.spaceId || c.spaceId === spaceId,
+    );
+    return Promise.all(filtered.map((c) => this.sanitizeChannel(c)));
   }
 
   async createChannel(
@@ -992,6 +1040,7 @@ export class AgentRuntime {
     const now = new Date().toISOString();
     const record: ChannelRecord = {
       id: `ch_${randomUUID().replace(/-/g, "").slice(0, 12)}`,
+      spaceId: input.spaceId?.trim() || undefined,
       type: input.type ?? "dingtalk",
       name,
       description: input.description?.trim() || undefined,
@@ -1029,6 +1078,10 @@ export class AgentRuntime {
 
     const updated: ChannelRecord = {
       ...existing,
+      spaceId:
+        input.spaceId !== undefined
+          ? input.spaceId.trim() || undefined
+          : existing.spaceId,
       name:
         input.name !== undefined
           ? input.name.trim() || existing.name

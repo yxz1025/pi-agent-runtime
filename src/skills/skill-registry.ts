@@ -168,11 +168,12 @@ export class SkillRegistry {
     return { count: this.skillsByKey.size, diagnostics: [...this.diagnostics] };
   }
 
-  list(opts?: { includeDisabled?: boolean }): SkillMetadata[] {
+  list(opts?: { includeDisabled?: boolean; spaceId?: string }): SkillMetadata[] {
     const source = opts?.includeDisabled
       ? this.allSkillsByKey
       : this.skillsByKey;
     return [...source.values()]
+      .filter((s) => !opts?.spaceId || !s.spaceId || s.spaceId === opts.spaceId)
       .map(({ body: _body, ...meta }) => meta)
       .sort((a, b) => a.name.localeCompare(b.name));
   }
@@ -252,6 +253,7 @@ export class SkillRegistry {
     }
     const doc: SkillDocument = {
       name: safeName,
+      spaceId: input.spaceId?.trim() || undefined,
       description: (input.description ?? "").trim(),
       tags: (input.tags ?? []).map((t) => t.trim()).filter(Boolean),
       disabled: input.disabled === true,
@@ -328,6 +330,7 @@ export class SkillRegistry {
 
     const doc: SkillDocument = {
       name: safeName,
+      spaceId: input.spaceId?.trim() || undefined,
       description,
       tags,
       disabled: input.disabled === true,

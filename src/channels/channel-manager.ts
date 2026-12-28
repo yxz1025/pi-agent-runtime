@@ -28,6 +28,16 @@ interface ActiveConnectionState {
   handle: DingTalkStreamHandle;
   status: ChannelConnectionStatus;
   lastError?: string;
+  leaseTimer?: NodeJS.Timeout;
+  isLeader: boolean;
+}
+
+const CHANNEL_LEASE_TTL_MS = 30_000;
+const CHANNEL_LEASE_RENEW_MS = 10_000;
+const CHANNEL_STANDBY_RETRY_MS = 15_000;
+
+function channelLeaseKey(channelId: string): string {
+  return `channel_lease:${channelId}`;
 }
 
 function makeGroupId(channelId: string, conversationId: string): string {
@@ -78,11 +88,13 @@ const DINGTALK_MARKDOWN_HINT =
 
 export class ChannelManager {
   private readonly connections = new Map<string, ActiveConnectionState>();
+  private readonly standbyTimers = new Map<string, NodeJS.Timeout>();
 
   constructor(
     private readonly store: StateStore,
     private readonly events: RuntimeEventBus,
     private readonly host: ChannelRuntimeHost,
+    private readonly instanceId: string = `inst_${randomUUID().slice(0, 8)}`,
   ) {}
 
   async init(): Promise<void> {
@@ -95,6 +107,8 @@ export class ChannelManager {
   }
 
   async close(): Promise<void> {
+    for (const timer of this.standbyTimers.values()) clearTimeout(timer);
+    this.standbyTimers.clear();
     const ids = [...this.connections.keys()];
     await Promise.all(ids.map((id) => this.stopChannel(id)));
   }
@@ -108,11 +122,26 @@ export class ChannelManager {
     return { status: state.status, lastError: state.lastError };
   }
 
+  private clearStandby(channelId: string): void {
+    const t = this.standbyTimers.get(channelId);
+    if (t) {
+      clearTimeout(t);
+      this.standbyTimers.delete(channelId);
+    }
+  }
+
   async stopChannel(channelId: string): Promise<void> {
+    this.clearStandby(channelId);
     const existing = this.connections.get(channelId);
     this.connections.delete(channelId);
     if (existing) {
+      if (existing.leaseTimer) clearInterval(existing.leaseTimer);
       await existing.handle.disconnect().catch(() => {});
+      if (existing.isLeader) {
+        await this.store
+          .releaseSessionLock(channelLeaseKey(channelId), this.instanceId)
+          .catch(() => {});
+      }
     }
   }
 
@@ -127,7 +156,28 @@ export class ChannelManager {
         handle: { connect: async () => {}, disconnect: async () => {} },
         status: "error",
         lastError: "缺少 App Key 或 App Secret",
+        isLeader: false,
       });
+      return;
+    }
+
+    // Multi-replica leader election via distributed lease lock so only 1 replica connects per channel
+    const acquired = await this.store
+      .acquireSessionLock(
+        channelLeaseKey(channelId),
+        this.instanceId,
+        CHANNEL_LEASE_TTL_MS,
+      )
+      .catch(() => true);
+
+    if (!acquired) {
+      // Another replica holds the Stream connection; stay in passive standby for automatic failover
+      const retry = setTimeout(() => {
+        this.standbyTimers.delete(channelId);
+        void this.syncChannel(channelId).catch(() => {});
+      }, CHANNEL_STANDBY_RETRY_MS);
+      retry.unref?.();
+      this.standbyTimers.set(channelId, retry);
       return;
     }
 
@@ -135,6 +185,7 @@ export class ChannelManager {
       const state: ActiveConnectionState = {
         handle: { connect: async () => {}, disconnect: async () => {} },
         status: "connecting",
+        isLeader: true,
       };
       const handle = createDingTalkStreamConnection({
         clientId: channel.credentials.clientId,
@@ -146,6 +197,22 @@ export class ChannelManager {
         onMessage: (msg) => this.handleDingTalkMessage(channelId, msg),
       });
       state.handle = handle;
+      state.leaseTimer = setInterval(() => {
+        void this.store
+          .acquireSessionLock(
+            channelLeaseKey(channelId),
+            this.instanceId,
+            CHANNEL_LEASE_TTL_MS,
+          )
+          .then((stillLeader) => {
+            if (!stillLeader) {
+              // Lost lease: step down cleanly and enter standby
+              void this.syncChannel(channelId).catch(() => {});
+            }
+          })
+          .catch(() => {});
+      }, CHANNEL_LEASE_RENEW_MS);
+      state.leaseTimer.unref?.();
       this.connections.set(channelId, state);
       await handle.connect();
     }
@@ -288,6 +355,18 @@ export class ChannelManager {
           ).catch(() => {});
           return;
         }
+      }
+    }
+
+    // Enforce bound Agent's sessionTtlSec: auto-rotate expired group session
+    const boundAgent = await this.store.getAgent(channel.boundAgentId);
+    const ttlSec = boundAgent?.config.resources.sessionTtlSec ?? 0;
+    if (ttlSec > 0 && prevLastActiveAt) {
+      const elapsedMs = Date.now() - Date.parse(prevLastActiveAt);
+      if (Number.isFinite(elapsedMs) && elapsedMs >= ttlSec * 1000) {
+        group.sessionId = `sess_ch_${randomUUID().replace(/-/g, "").slice(0, 14)}`;
+        group.updatedAt = new Date().toISOString();
+        await this.store.saveChannelGroup(group);
       }
     }
 

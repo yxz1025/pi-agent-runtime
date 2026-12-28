@@ -252,7 +252,8 @@ export async function startRuntimeHttpServer(
       // ===== Admin: Message Channels & Groups =====
       if (pathname === "/v1/admin/channels") {
         if (method === "GET") {
-          const channels = await runtime.listChannels();
+          const spaceId = url.searchParams.get("spaceId") ?? undefined;
+          const channels = await runtime.listChannels(spaceId);
           return sendJson(res, 200, { channels });
         }
         if (method === "POST") {
@@ -643,7 +644,8 @@ export async function startRuntimeHttpServer(
       // ===== Model Settings =====
       if (pathname === "/v1/models/settings") {
         if (method === "GET") {
-          const settings = await runtime.getSanitizedModelSettings();
+          const spaceId = url.searchParams.get("spaceId") ?? undefined;
+          const settings = await runtime.getSanitizedModelSettings(spaceId);
           return sendJson(res, 200, settings);
         }
         if (method === "PUT") {
@@ -669,8 +671,9 @@ export async function startRuntimeHttpServer(
       // ===== Skills =====
       if (method === "GET" && pathname === "/v1/skills") {
         const includeDisabled = url.searchParams.get("includeDisabled") === "true";
+        const spaceId = url.searchParams.get("spaceId") ?? undefined;
         return sendJson(res, 200, {
-          skills: runtime.skills.list({ includeDisabled }),
+          skills: runtime.skills.list({ includeDisabled, spaceId }),
           diagnostics: runtime.skills.getDiagnostics(),
         });
       }
@@ -761,7 +764,8 @@ export async function startRuntimeHttpServer(
         return sendJson(res, 200, status);
       }
       if (method === "GET" && pathname === "/v1/mcps") {
-        const mcps = await runtime.listSanitizedMcpServers();
+        const spaceId = url.searchParams.get("spaceId") ?? undefined;
+        const mcps = await runtime.listSanitizedMcpServers(spaceId);
         return sendJson(res, 200, { mcps });
       }
       const mcpMatch = pathname.match(/^\/v1\/mcps\/([^/]+)$/);

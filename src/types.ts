@@ -50,6 +50,7 @@ export interface SkillPackageFile {
 }
 
 export interface InstallSkillPackageInput {
+  spaceId?: string;
   description?: string;
   tags?: string[];
   disabled?: boolean;
@@ -106,6 +107,8 @@ export interface ContextPolicy {
   autoCompact?: boolean;
   /** Fraction of safe input window to trigger pre-turn compaction. Default: 0.3. */
   preTurnCompactThreshold?: number;
+  /** Absolute token ceiling for triggering pre-turn compaction (prevents drift on 256K/1M models). Default: 64000. */
+  preTurnCompactMaxTokens?: number;
   /** Max characters retained inline for a single tool result before projection. Default: 16000. */
   maxToolResultChars?: number;
   /** Enable Pi tool_search deferred discovery when many tools are attached. Default: true. */
@@ -292,6 +295,7 @@ export interface ResumeRunInput {
 
 export interface SkillMetadata {
   name: string;
+  spaceId?: string;
   description: string;
   filePath: string;
   tags: string[];
@@ -311,6 +315,7 @@ export type McpTransportType = "http" | "sse" | "stdio";
 
 export interface McpServerConfig {
   id: string;
+  spaceId?: string;
   transport: McpTransportType;
   url?: string;
   command?: string;
@@ -394,6 +399,7 @@ export type HostTool = AgentTool<any>;
 
 export interface ModelProviderSetting {
   provider: string;
+  spaceId?: string;
   baseUrl?: string;
   apiKey?: string;
   defaultModel?: string;
@@ -431,6 +437,7 @@ export interface UpdateModelSettingsInput {
 }
 
 export interface UpsertSkillInput {
+  spaceId?: string;
   description?: string;
   tags?: string[];
   disabled?: boolean;
@@ -586,6 +593,7 @@ export interface ChannelSettingsConfig {
 
 export interface ChannelRecord {
   id: string;
+  spaceId?: string;
   type: ChannelType;
   name: string;
   description?: string;
@@ -611,6 +619,7 @@ export interface SanitizedChannelRecord
 }
 
 export interface CreateChannelInput {
+  spaceId?: string;
   type?: ChannelType;
   name: string;
   description?: string;
@@ -623,6 +632,7 @@ export interface CreateChannelInput {
 }
 
 export interface UpdateChannelInput {
+  spaceId?: string;
   name?: string;
   description?: string;
   enabled?: boolean;

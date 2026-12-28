@@ -388,7 +388,23 @@ export class RunExecutor {
   private async resolveOrCreateSession(input: StartRunInput): Promise<SessionRecord> {
     if (input.sessionId) {
       const existing = await this.store.getSession(input.sessionId);
-      if (existing) return existing;
+      if (existing) {
+        // Hot-sync latest Agent activeVersion config (prompt, model, skills, MCPs, contextPolicy, sandbox)
+        // into existing sessions whenever invoked through an Agent Harness
+        if (input.agentId) {
+          existing.agentVersion = input.agentVersion ?? existing.agentVersion;
+          if (input.agent) existing.agent = input.agent;
+          if (input.skills !== undefined) existing.skills = input.skills;
+          if (input.mcpServers !== undefined) existing.mcpServers = input.mcpServers;
+          if (input.builtinTools !== undefined) existing.builtinTools = input.builtinTools;
+          if (input.toolPolicy !== undefined) existing.toolPolicy = input.toolPolicy;
+          if (input.contextPolicy !== undefined) existing.contextPolicy = input.contextPolicy;
+          if (input.sandbox !== undefined) existing.sandbox = input.sandbox;
+          existing.updatedAt = new Date().toISOString();
+          await this.store.saveSession(existing);
+        }
+        return existing;
+      }
     }
     const now = new Date().toISOString();
     const session: SessionRecord = {

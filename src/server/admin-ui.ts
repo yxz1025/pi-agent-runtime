@@ -1207,7 +1207,11 @@ export const ADMIN_UI_HTML = `<!doctype html>
             <div class="field"><label>Max Output Tokens</label><input id="provMaxOut" type="number" placeholder="8192" /></div>
           </div>
           <div id="customCatalogStatus" class="muted" style="margin-bottom:10px;">填写 Base URL 与 API Key 后可点击「拉取模型」自动获取接口下所有模型 ID。</div>
-          <div style="display:flex;gap:10px;flex-wrap:wrap;">
+          <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;">
+            <select id="provScope" style="height:32px;">
+              <option value="space">仅当前空间可见</option>
+              <option value="global">全局共享</option>
+            </select>
             <button onclick="fetchCustomProviderModels()">↻ 拉取模型</button>
             <button class="primary" onclick="saveCustomProvider(true)">保存并设为默认</button>
             <button onclick="saveCustomProvider(false)">仅保存连接</button>
@@ -1237,7 +1241,11 @@ export const ADMIN_UI_HTML = `<!doctype html>
             </div>
           </div>
           <div id="uploadSkillPreview" class="muted" style="margin-bottom:10px;">尚未选择文件</div>
-          <div style="display:flex;gap:10px;">
+          <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
+            <select id="uploadSkillScope" style="height:32px;">
+              <option value="space">仅当前空间可见</option>
+              <option value="global">全局共享</option>
+            </select>
             <button id="uploadSkillBtn" class="primary" onclick="uploadSkillPackage()" disabled>上传并安装技能</button>
             <button onclick="clearSkillUpload()">清空选择</button>
           </div>
@@ -1257,7 +1265,11 @@ export const ADMIN_UI_HTML = `<!doctype html>
             <label>执行步骤 (Markdown)</label>
             <textarea id="skillBody" rows="7" placeholder="# Procedure&#10;1. ..."></textarea>
           </div>
-          <div style="display:flex;align-items:center;gap:10px;">
+          <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+            <select id="skillScope" style="height:32px;">
+              <option value="space">仅当前空间可见</option>
+              <option value="global">全局共享</option>
+            </select>
             <button class="primary" onclick="saveSkill()">保存并生效</button>
             <button onclick="reloadSkills()">重新扫描目录</button>
             <label class="check-item"><input id="skillDisabled" type="checkbox" /> 禁用该技能</label>
@@ -1320,7 +1332,13 @@ export const ADMIN_UI_HTML = `<!doctype html>
               <label>Headers (JSON 对象，可选)</label>
               <input id="mcpHeaders" placeholder='{"Authorization": "Bearer ..."}' />
             </div>
-            <button class="primary" onclick="saveMcp()">保存 MCP 服务</button>
+            <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
+              <select id="mcpScope" style="height:32px;">
+                <option value="space">仅当前空间可见</option>
+                <option value="global">全局共享</option>
+              </select>
+              <button class="primary" onclick="saveMcp()">保存 MCP 服务</button>
+            </div>
           </div>
 
           <!-- JSON Mode -->
@@ -1382,6 +1400,10 @@ export const ADMIN_UI_HTML = `<!doctype html>
             <div class="field"><label>允许的发送人 ID 白名单（可选，逗号分隔）</label><input id="chAllowedSenders" placeholder="staffId1,staffId2" /></div>
           </div>
           <div style="display:flex;gap:12px;align-items:center;flex-wrap:wrap;">
+            <select id="chScope" style="height:32px;">
+              <option value="space">仅当前空间可见</option>
+              <option value="global">全局共享</option>
+            </select>
             <button class="primary" id="channelFormSubmitBtn" onclick="saveChannelForm()">保存消息通道</button>
             <label class="check-item"><input id="chAutoReplyGroups" type="checkbox" checked /> 新发现的群默认开启自动回复</label>
             <label class="check-item"><input id="chEnabled" type="checkbox" checked /> 启用该通道</label>
@@ -1529,6 +1551,29 @@ export const ADMIN_UI_HTML = `<!doctype html>
           </div>
         </div>
 
+        <div style="border-top:1px solid var(--border);padding-top:12px;">
+          <div style="font-size:12.5px;font-weight:600;color:var(--ink-secondary);margin-bottom:8px;">上下文自动压缩策略</div>
+          <div class="grid-3">
+            <div class="field" style="justify-content:flex-end;">
+              <label class="check-item" style="height:34px;">
+                <input id="agAutoCompact" type="checkbox" checked /> 启用自动上下文压缩
+              </label>
+            </div>
+            <div class="field">
+              <label>触发比例 (0.1~0.9，默认 0.3)</label>
+              <input id="agCompactThreshold" type="number" step="0.05" min="0.1" max="0.9" value="0.3" />
+            </div>
+            <div class="field">
+              <label>绝对上限封顶 (Tokens，默认 64000)</label>
+              <input id="agCompactMaxTokens" type="number" step="4000" min="8000" value="64000" />
+            </div>
+          </div>
+          <div class="field" style="margin-top:8px;">
+            <label>单条工具输出最大保留字符数（默认 16000）</label>
+            <input id="agMaxToolResultChars" type="number" step="1000" min="2000" value="16000" />
+          </div>
+        </div>
+
         <div class="field hidden" id="agChangeNoteWrap">
           <label>版本变更说明</label>
           <input id="agChangeNote" placeholder="例如：新增 oracle-mcp 工具绑定" />
@@ -1653,8 +1698,11 @@ export const ADMIN_UI_HTML = `<!doctype html>
       return data;
     }
 
+    let currentView = "agents";
+
     // ===== Navigation =====
     function navigate(view) {
+      currentView = view;
       const ws = document.getElementById("workspace");
       ws.classList.toggle("no-pad", view === "agent-detail");
 
@@ -1702,7 +1750,7 @@ export const ADMIN_UI_HTML = `<!doctype html>
     function onSpaceChange(spaceId) {
       currentSpaceId = spaceId;
       localStorage.setItem("ar_space_id", spaceId);
-      navigate("agents");
+      navigate(currentView === "agent-detail" ? "agents" : currentView);
     }
 
     function openSpaceModal() {
@@ -1957,11 +2005,14 @@ export const ADMIN_UI_HTML = `<!doctype html>
           '</tbody></table>'
         : '<div class="muted" style="text-align:center;padding:12px;">暂无环境变量</div>';
 
+      const cp = cfg.contextPolicy || {};
       document.getElementById("detailResourcesInfo").innerHTML = \`
         <div><div class="info-item-label">规格</div><div class="info-item-value">\${escapeHtml(res.cpu || "1核")} \${fmtMem(res.memoryMb)}</div></div>
         <div><div class="info-item-label">并行 Session 数</div><div class="info-item-value">\${res.maxConcurrentSessions ?? 5}</div></div>
         <div><div class="info-item-label">Session TTL (s)</div><div class="info-item-value">\${res.sessionTtlSec ?? 3600}</div></div>
         <div><div class="info-item-label">沙箱隔离</div><div class="info-item-value">\${res.sandboxEnabled ? ("已开启 (" + escapeHtml(res.networkPolicy || "none") + ")") : "未开启"}</div></div>
+        <div><div class="info-item-label">自动压缩</div><div class="info-item-value">\${cp.autoCompact === false ? "已关闭" : ("已开启 · 比例 " + (cp.preTurnCompactThreshold ?? 0.3) + " / 封顶 " + (cp.preTurnCompactMaxTokens ?? 64000) + " tokens")}</div></div>
+        <div><div class="info-item-label">工具结果裁剪上限</div><div class="info-item-value">\${cp.maxToolResultChars ?? 16000} 字符</div></div>
       \`;
     }
 
@@ -2139,6 +2190,16 @@ print(resp.json()["outputText"])\`;
       } catch (e) { toast(e.message, true); }
     }
 
+    function scopeBadgeHtml(spaceId) {
+      return spaceId
+        ? '<span class="badge badge-healthy" style="margin-left:6px;">本空间</span>'
+        : '<span class="badge-tag" style="margin-left:6px;">全局共享</span>';
+    }
+
+    function spaceQuery() {
+      return currentSpaceId ? ("spaceId=" + encodeURIComponent(currentSpaceId)) : "";
+    }
+
     // ===== Channels & Group Management =====
     let channelsCache = [];
     let editingChannelId = null;
@@ -2199,6 +2260,7 @@ print(resp.json()["outputText"])\`;
       const allowedConversationIds = document.getElementById("chAllowedConvs").value.split(",").map((s) => s.trim()).filter(Boolean);
       const allowedSenderIds = document.getElementById("chAllowedSenders").value.split(",").map((s) => s.trim()).filter(Boolean);
       const payload = {
+        spaceId: document.getElementById("chScope").value === "global" ? "" : currentSpaceId,
         type: "dingtalk",
         name,
         description: document.getElementById("chDesc").value.trim() || undefined,
@@ -2237,7 +2299,7 @@ print(resp.json()["outputText"])\`;
     async function loadChannelsView() {
       const el = document.getElementById("channelsList");
       try {
-        const data = await api("/v1/admin/channels");
+        const data = await api("/v1/admin/channels?" + spaceQuery());
         channelsCache = data.channels || [];
         if (!channelsCache.length) {
           el.innerHTML = '<div class="muted">暂无消息通道，请在上方新建钉钉机器人通道。</div>';
@@ -2249,6 +2311,7 @@ print(resp.json()["outputText"])\`;
               <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
                 <strong>\${escapeHtml(c.name)}</strong>
                 <span class="badge-tag">钉钉 Stream</span>
+                \${scopeBadgeHtml(c.spaceId)}
                 \${channelStatusBadge(c.connectionStatus, c.lastError)}
                 \${c.boundAgentId
                   ? '<span class="badge badge-healthy">已绑定 Agent：' + escapeHtml(c.boundAgentName || c.boundAgentId) + '</span>'
@@ -2438,7 +2501,7 @@ print(resp.json()["outputText"])\`;
       const listEl = document.getElementById("agentBoundChannelsList");
       const selEl = document.getElementById("agentChannelBindSelect");
       try {
-        const data = await api("/v1/admin/channels");
+        const data = await api("/v1/admin/channels?" + spaceQuery());
         channelsCache = data.channels || [];
         const boundToMe = channelsCache.filter((c) => c.boundAgentId === currentAgent.id);
 
@@ -2735,10 +2798,11 @@ print(resp.json()["outputText"])\`;
 
     // ===== Create / Edit Agent Modal =====
     async function ensureAssetCaches() {
+      const sq = spaceQuery();
       const [ms, sk, mc] = await Promise.all([
-        api("/v1/models/settings"),
-        api("/v1/skills?includeDisabled=false"),
-        api("/v1/mcps"),
+        api("/v1/models/settings" + (sq ? "?" + sq : "")),
+        api("/v1/skills?includeDisabled=false" + (sq ? "&" + sq : "")),
+        api("/v1/mcps" + (sq ? "?" + sq : "")),
       ]);
       modelSettingsCache = ms;
       skillsCache = sk.skills || [];
@@ -2914,6 +2978,11 @@ print(resp.json()["outputText"])\`;
       document.getElementById("agSessionTtl").value = String(res.sessionTtlSec || 3600);
       document.getElementById("agNetworkPolicy").value = res.networkPolicy || "none";
       document.getElementById("agSandboxEnabled").checked = Boolean(res.sandboxEnabled);
+      const cp = cfg.contextPolicy || {};
+      document.getElementById("agAutoCompact").checked = cp.autoCompact !== false;
+      document.getElementById("agCompactThreshold").value = String(cp.preTurnCompactThreshold ?? 0.3);
+      document.getElementById("agCompactMaxTokens").value = String(cp.preTurnCompactMaxTokens ?? 64000);
+      document.getElementById("agMaxToolResultChars").value = String(cp.maxToolResultChars ?? 16000);
       document.getElementById("agChangeNote").value = "";
 
       const selectedSkills = new Set(cfg.skillNames || []);
@@ -2977,6 +3046,12 @@ print(resp.json()["outputText"])\`;
           sessionTtlSec: Number(document.getElementById("agSessionTtl").value) || 3600,
           sandboxEnabled: document.getElementById("agSandboxEnabled").checked,
           networkPolicy: document.getElementById("agNetworkPolicy").value,
+        },
+        contextPolicy: {
+          autoCompact: document.getElementById("agAutoCompact").checked,
+          preTurnCompactThreshold: Number(document.getElementById("agCompactThreshold").value) || 0.3,
+          preTurnCompactMaxTokens: Number(document.getElementById("agCompactMaxTokens").value) || 64000,
+          maxToolResultChars: Number(document.getElementById("agMaxToolResultChars").value) || 16000,
         },
       };
 
@@ -3056,7 +3131,8 @@ print(resp.json()["outputText"])\`;
       const container = document.getElementById("presetsContainer");
       const customListEl = document.getElementById("customProvidersList");
       try {
-        const data = await api("/v1/models/settings");
+        const sq = spaceQuery();
+        const data = await api("/v1/models/settings" + (sq ? "?" + sq : ""));
         modelSettingsCache = data;
         document.getElementById("currentDefaultLabel").textContent =
           (data.defaultProvider || "-") + " / " + (data.defaultModelId || "-");
@@ -3105,6 +3181,7 @@ print(resp.json()["outputText"])\`;
               <div class="flat-row">
                 <div>
                   <strong>\${escapeHtml(k)}</strong>
+                  \${scopeBadgeHtml(s.spaceId)}
                   \${data.defaultProvider === k ? '<span class="badge badge-healthy" style="margin-left:6px;">当前默认</span>' : ''}
                   <div class="muted">\${escapeHtml(s.baseUrl || "-")} · 默认模型：\${escapeHtml(s.defaultModel || "-")} · 已同步 \${(s.models || []).length} 个模型</div>
                 </div>
@@ -3234,6 +3311,7 @@ print(resp.json()["outputText"])\`;
       if (!modelId || !baseUrl) return toast("请填写模型 ID 和 Base URL", true);
       const prevModels = modelSettingsCache?.providers?.[key]?.models || [];
       const mergedModels = Array.from(new Set([...customFetchedModels, ...prevModels, modelId].filter(Boolean)));
+      const provSpaceId = document.getElementById("provScope").value === "global" ? undefined : currentSpaceId;
       try {
         await api("/v1/models/settings", {
           method: "PUT",
@@ -3241,6 +3319,7 @@ print(resp.json()["outputText"])\`;
             providers: {
               [key]: {
                 provider: key,
+                spaceId: provSpaceId,
                 defaultModel: modelId,
                 models: mergedModels,
                 baseUrl,
@@ -3378,12 +3457,13 @@ print(resp.json()["outputText"])\`;
       } catch (e) {
         return toast(e.message, true);
       }
+      const mcpScopeSpaceId = document.getElementById("mcpScope").value === "global" ? undefined : currentSpaceId;
       try {
         for (const item of items) {
           const { id, ...body } = item;
           await api("/v1/mcps/" + encodeURIComponent(id), {
             method: "PUT",
-            body: JSON.stringify(body),
+            body: JSON.stringify({ ...body, spaceId: body.spaceId ?? mcpScopeSpaceId }),
           });
         }
         toast("已成功保存 " + items.length + " 个 MCP 服务：" + items.map((i) => i.id).join(", "));
@@ -3507,7 +3587,8 @@ print(resp.json()["outputText"])\`;
       loadBuiltinMcps();
       const container = document.getElementById("mcpsList");
       try {
-        const data = await api("/v1/mcps");
+        const sq = spaceQuery();
+        const data = await api("/v1/mcps" + (sq ? "?" + sq : ""));
         const list = data.mcps || [];
         mcpsCache = list;
         if (!list.length) { container.innerHTML = '<div class="muted">暂无已注册 MCP Server</div>'; return; }
@@ -3516,6 +3597,7 @@ print(resp.json()["outputText"])\`;
             <div>
               <strong>\${escapeHtml(m.id)}</strong>
               <span class="badge-tag" style="margin-left:6px;">\${escapeHtml(m.transport)}</span>
+              \${scopeBadgeHtml(m.spaceId)}
               <div class="muted" style="margin-top:3px;">\${escapeHtml(m.url || m.command || "")} \${m.description ? "· " + escapeHtml(m.description) : ""}</div>
               <div class="muted" id="mcp-probe-\${escapeHtml(m.id)}">Headers: \${(m.headerKeys || []).join(", ") || "无"}</div>
             </div>
@@ -3538,10 +3620,12 @@ print(resp.json()["outputText"])\`;
       if (rawHeaders) { try { headers = JSON.parse(rawHeaders); } catch { return toast("Headers JSON 无效", true); } }
       const rawArgs = document.getElementById("mcpArgs").value.trim();
       if (rawArgs) { try { args = JSON.parse(rawArgs); } catch { return toast("Args JSON 无效", true); } }
+      const mcpSpaceId = document.getElementById("mcpScope").value === "global" ? undefined : currentSpaceId;
       try {
         await api("/v1/mcps/" + encodeURIComponent(id), {
           method: "PUT",
           body: JSON.stringify({
+            spaceId: mcpSpaceId,
             transport,
             url: transport !== "stdio" ? document.getElementById("mcpUrl").value.trim() : undefined,
             command: transport === "stdio" ? document.getElementById("mcpCmd").value.trim() : undefined,
@@ -3581,7 +3665,8 @@ print(resp.json()["outputText"])\`;
     async function loadSkills() {
       const container = document.getElementById("skillsList");
       try {
-        const data = await api("/v1/skills?includeDisabled=true");
+        const sq = spaceQuery();
+        const data = await api("/v1/skills?includeDisabled=true" + (sq ? "&" + sq : ""));
         const list = data.skills || [];
         skillsCache = list.filter((s) => !s.disabled);
         if (!list.length) { container.innerHTML = '<div class="muted">暂无已加载技能</div>'; return; }
@@ -3590,6 +3675,7 @@ print(resp.json()["outputText"])\`;
             <div>
               <strong>\${escapeHtml(s.name)}</strong>
               <span class="badge-tag" style="margin-left:6px;">\${s.disabled ? "已禁用" : "已启用"}</span>
+              \${scopeBadgeHtml(s.spaceId)}
               <div class="muted" style="margin-top:3px;">\${escapeHtml(s.description || "无描述")}</div>
               <div class="muted">标签：\${escapeHtml((s.tags || []).join(", ") || "无")} · 路径：<code>\${escapeHtml(s.filePath)}</code></div>
             </div>
@@ -3618,10 +3704,12 @@ print(resp.json()["outputText"])\`;
       const name = document.getElementById("skillName").value.trim();
       if (!name) return toast("请填写技能名称", true);
       const tags = document.getElementById("skillTags").value.split(",").map((t) => t.trim()).filter(Boolean);
+      const skillSpaceId = document.getElementById("skillScope").value === "global" ? undefined : currentSpaceId;
       try {
         await api("/v1/skills/" + encodeURIComponent(name), {
           method: "PUT",
           body: JSON.stringify({
+            spaceId: skillSpaceId,
             description: document.getElementById("skillDesc").value.trim(),
             tags,
             disabled: document.getElementById("skillDisabled").checked,
@@ -3710,9 +3798,10 @@ print(resp.json()["outputText"])\`;
         for (const item of pendingSkillFiles) {
           files.push({ path: item.path, contentBase64: await fileToBase64(item.file) });
         }
+        const uploadSpaceId = document.getElementById("uploadSkillScope").value === "global" ? undefined : currentSpaceId;
         await api("/v1/skills/" + encodeURIComponent(name) + "/package", {
           method: "POST",
-          body: JSON.stringify({ files }),
+          body: JSON.stringify({ spaceId: uploadSpaceId, files }),
         });
         toast("技能包 " + name + " 安装成功");
         document.getElementById("uploadSkillName").value = "";

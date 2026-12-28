@@ -7,6 +7,7 @@ RUN npm run build
 
 FROM node:22-alpine
 WORKDIR /app
+RUN apk add --no-cache docker-cli
 ENV NODE_ENV=production
 ENV RUNTIME_HOST=0.0.0.0
 ENV RUNTIME_PORT=8787

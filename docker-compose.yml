@@ -41,7 +41,8 @@ services:
       DATABASE_URL: "postgres://agent:agent_password@postgres:5432/agent_runtime"
       ARTIFACT_STORE_TYPE: "local"
       RUNTIME_DATA_DIR: "/data"
-      SANDBOX_PROVIDER: "none"
+      SANDBOX_PROVIDER: "${SANDBOX_PROVIDER:-docker}"
+      SANDBOX_IMAGE: "${SANDBOX_IMAGE:-python:3.12-slim}"
       ENABLE_ADMIN_UI: "true"
       ENABLE_CRON_SCHEDULER: "true"
       RUNTIME_API_KEY: "${RUNTIME_API_KEY:-}"
@@ -52,6 +53,7 @@ services:
       ANTHROPIC_API_KEY: "${ANTHROPIC_API_KEY:-}"
     volumes:
       - runtime_data:/data
+      - /var/run/docker.sock:/var/run/docker.sock
 
 volumes:
   pg_data:

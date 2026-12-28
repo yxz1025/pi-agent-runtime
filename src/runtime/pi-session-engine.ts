@@ -391,6 +391,7 @@ export async function createManagedPiSession(
         budget,
         canCompact,
         threshold: opts.contextPolicy.preTurnCompactThreshold ?? 0.3,
+        maxTokens: opts.contextPolicy.preTurnCompactMaxTokens ?? 64_000,
         compact: () => session.compact(),
       });
       const postBudget = estimateBudget(userPrompt);

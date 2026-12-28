@@ -6,6 +6,7 @@ const TOKEN_CHARACTERS = 4;
 const REQUEST_SAFETY_TOKENS = 2_048;
 const MIN_COMPACTABLE_HISTORY_TOKENS = 2_048;
 const DEFAULT_PRE_TURN_COMPACTION_THRESHOLD = 0.3;
+const DEFAULT_PRE_TURN_COMPACTION_MAX_TOKENS = 64_000;
 
 export type HistoryCompactionOutcome = "skipped" | "compacted" | "unavailable";
 
@@ -99,11 +100,16 @@ export function shouldAttemptHistoryCompaction(
   budget: ContextBudgetEstimate,
   canCompact: boolean,
   threshold = DEFAULT_PRE_TURN_COMPACTION_THRESHOLD,
+  maxTokens = DEFAULT_PRE_TURN_COMPACTION_MAX_TOKENS,
 ): boolean {
   const fixedInputTokens = budget.inputTokens - budget.historyTokens;
+  const triggerTokens = Math.min(
+    budget.safeInputTokens * threshold,
+    maxTokens > 0 ? maxTokens : DEFAULT_PRE_TURN_COMPACTION_MAX_TOKENS,
+  );
   return (
     canCompact &&
-    budget.inputTokens >= budget.safeInputTokens * threshold &&
+    budget.inputTokens >= triggerTokens &&
     budget.historyTokens > MIN_COMPACTABLE_HISTORY_TOKENS &&
     fixedInputTokens <= budget.safeInputTokens
   );
@@ -121,6 +127,7 @@ export async function compactHistoryForBudget(input: {
   budget: ContextBudgetEstimate;
   canCompact: boolean;
   threshold?: number;
+  maxTokens?: number;
   compact: () => Promise<unknown>;
 }): Promise<HistoryCompactionOutcome> {
   if (
@@ -128,6 +135,7 @@ export async function compactHistoryForBudget(input: {
       input.budget,
       input.canCompact,
       input.threshold,
+      input.maxTokens,
     )
   ) {
     return input.canCompact ? "skipped" : "unavailable";
