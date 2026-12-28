@@ -3,6 +3,11 @@ import { createRequire } from "node:module";
 
 const require = createRequire(import.meta.url);
 
+export interface DingTalkImageAttachment {
+  name: string;
+  downloadCode: string;
+}
+
 export interface DingTalkIncomingMessage {
   msgId: string;
   conversationId: string;
@@ -11,6 +16,7 @@ export interface DingTalkIncomingMessage {
   senderId: string;
   senderName?: string;
   text: string;
+  attachments?: DingTalkImageAttachment[];
   sessionWebhook: string;
   timestamp: number;
 }
@@ -53,7 +59,10 @@ function isValidReplyUrl(value: unknown): string | undefined {
   return undefined;
 }
 
-function parseIncomingText(raw: Record<string, any>): string {
+function parseIncomingContent(raw: Record<string, any>): {
+  text: string;
+  attachments: DingTalkImageAttachment[];
+} {
   let content = raw.content;
   if (typeof content === "string") {
     try {
@@ -66,14 +75,173 @@ function parseIncomingText(raw: Record<string, any>): string {
     raw.msgtype === "richText" && Array.isArray(content?.richText)
       ? content.richText
       : [];
-  const text = (
+  const pictures =
+    raw.msgtype === "picture"
+      ? [content]
+      : parts.filter((part: any) => part?.type === "picture");
+
+  const attachments: DingTalkImageAttachment[] = pictures
+    .map((part: any, index: number) => {
+      const code =
+        typeof part?.downloadCode === "string"
+          ? part.downloadCode.trim()
+          : typeof part?.pictureDownloadCode === "string"
+          ? part.pictureDownloadCode.trim()
+          : "";
+      return code ? { name: `dingtalk-image-${index + 1}`, downloadCode: code } : null;
+    })
+    .filter((item: DingTalkImageAttachment | null): item is DingTalkImageAttachment =>
+      Boolean(item),
+    );
+
+  const rawText = (
     typeof raw.text?.content === "string"
       ? raw.text.content
       : parts
           .map((p: any) => (typeof p?.text === "string" ? p.text : ""))
           .join("")
   ).trim();
-  return text;
+
+  const text =
+    rawText || (attachments.length > 0 ? "请识别并解析图片内容。" : "");
+  return { text, attachments };
+}
+
+const MAX_IMAGE_BYTES = 10 * 1024 * 1024; // 10 MB
+
+function detectImageMimeType(buf: Buffer): string {
+  if (
+    buf.length >= 8 &&
+    buf.subarray(0, 8).equals(Buffer.from("89504e470d0a1a0a", "hex"))
+  ) {
+    return "image/png";
+  }
+  if (buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
+    return "image/jpeg";
+  }
+  if (buf.length >= 6 && /^GIF8[79]a$/.test(buf.subarray(0, 6).toString())) {
+    return "image/gif";
+  }
+  if (
+    buf.length >= 12 &&
+    buf.subarray(0, 4).toString() === "RIFF" &&
+    buf.subarray(8, 12).toString() === "WEBP"
+  ) {
+    return "image/webp";
+  }
+  throw new Error("图片格式不支持，请发送 PNG、JPEG、GIF 或 WebP 图片。");
+}
+
+function validateDingTalkDownloadUrl(value: unknown): string {
+  if (typeof value !== "string" || !value.trim()) {
+    throw new Error("钉钉未返回有效的图片下载链接。");
+  }
+  const url = new URL(value);
+  const allowedHosts = [
+    "dingtalk.com",
+    "dingtalkapps.com",
+    "alicdn.com",
+    "aliyuncs.com",
+  ];
+  const publicOss =
+    /^[a-z0-9][a-z0-9-]*\.oss-[a-z0-9-]+\.aliyuncs\.com$/.test(url.hostname) &&
+    !url.hostname.includes("-internal.");
+  if (
+    url.protocol === "http:" &&
+    publicOss &&
+    !url.port &&
+    !url.username &&
+    !url.password
+  ) {
+    url.protocol = "https:";
+  }
+  const hostOk = allowedHosts.some(
+    (h) => url.hostname === h || url.hostname.endsWith(`.${h}`),
+  );
+  if (url.protocol !== "https:" || !hostOk || url.username || url.password || url.port) {
+    throw new Error("图片下载地址未通过安全校验。");
+  }
+  return url.href;
+}
+
+export async function downloadDingTalkImage(opts: {
+  clientId: string;
+  clientSecret: string;
+  downloadCode: string;
+}): Promise<{ data: string; mimeType: string }> {
+  const tokenRes = await fetch("https://api.dingtalk.com/v1.0/oauth2/accessToken", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    signal: AbortSignal.timeout(15_000),
+    body: JSON.stringify({
+      appKey: opts.clientId,
+      appSecret: opts.clientSecret,
+    }),
+  });
+  if (!tokenRes.ok) {
+    throw new Error(`获取钉钉令牌失败 (HTTP ${tokenRes.status})`);
+  }
+  const tokenData = (await tokenRes.json()) as { accessToken?: string };
+  if (!tokenData.accessToken) {
+    throw new Error("钉钉令牌响应缺少 accessToken");
+  }
+
+  const fileLinkRes = await fetch(
+    "https://api.dingtalk.com/v1.0/robot/messageFiles/download",
+    {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-acs-dingtalk-access-token": tokenData.accessToken,
+      },
+      signal: AbortSignal.timeout(15_000),
+      body: JSON.stringify({
+        downloadCode: opts.downloadCode,
+        robotCode: opts.clientId,
+      }),
+    },
+  );
+  if (!fileLinkRes.ok) {
+    throw new Error(`获取钉钉图片下载链接失败 (HTTP ${fileLinkRes.status})`);
+  }
+  const linkData = (await fileLinkRes.json()) as { downloadUrl?: string };
+  let url = validateDingTalkDownloadUrl(linkData.downloadUrl);
+
+  let fileRes: Response | undefined;
+  for (let hop = 0; hop <= 3; hop++) {
+    const res = await fetch(url, {
+      redirect: "manual",
+      signal: AbortSignal.timeout(30_000),
+    });
+    if (![301, 302, 303, 307, 308].includes(res.status)) {
+      fileRes = res;
+      break;
+    }
+    const loc = res.headers.get("location");
+    await res.body?.cancel().catch(() => {});
+    if (!loc || hop === 3) {
+      throw new Error("图片下载地址重定向异常");
+    }
+    url = validateDingTalkDownloadUrl(new URL(loc, url).href);
+  }
+  if (!fileRes || !fileRes.ok) {
+    throw new Error(`下载钉钉图片失败 (HTTP ${fileRes?.status ?? "unknown"})`);
+  }
+  const contentLen = Number(fileRes.headers.get("content-length") || 0);
+  if (contentLen > MAX_IMAGE_BYTES) {
+    await fileRes.body?.cancel().catch(() => {});
+    throw new Error("图片超过 10MB 限制，请压缩后重新发送。");
+  }
+  const arrayBuf = await fileRes.arrayBuffer();
+  if (arrayBuf.byteLength > MAX_IMAGE_BYTES) {
+    throw new Error("图片超过 10MB 限制，请压缩后重新发送。");
+  }
+  const buf = Buffer.from(arrayBuf);
+  const mimeType = detectImageMimeType(buf);
+  return {
+    data: buf.toString("base64"),
+    mimeType,
+  };
 }
 
 export function splitMarkdownChunks(text: string, maxChars = 1_600): string[] {
@@ -338,14 +506,14 @@ export function createDingTalkStreamConnection(opts: {
           client.socketCallBackResponse(frame.headers.messageId, { errcode: 0, errmsg: "ok" });
           return;
         }
-        const text = parseIncomingText(raw ?? {});
+        const { text, attachments } = parseIncomingContent(raw ?? {});
         const msgId = raw?.msgId;
         const conversationId = raw?.conversationId;
         const senderId = raw?.senderStaffId || raw?.senderId;
         const sessionWebhook = isValidReplyUrl(raw?.sessionWebhook);
 
         if (
-          !text ||
+          (!text && attachments.length === 0) ||
           typeof msgId !== "string" ||
           typeof conversationId !== "string" ||
           typeof senderId !== "string" ||
@@ -386,6 +554,7 @@ export function createDingTalkStreamConnection(opts: {
             senderId,
             senderName,
             text,
+            ...(attachments.length > 0 ? { attachments } : {}),
             sessionWebhook,
             timestamp: Number(raw.createAt) || Date.now(),
           });

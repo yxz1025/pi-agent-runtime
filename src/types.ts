@@ -172,9 +172,18 @@ export interface CreateSessionInput {
   metadata?: Record<string, unknown>;
 }
 
+export interface RunInputImage {
+  /** Base64-encoded image bytes (without data: URL prefix). */
+  data: string;
+  /** MIME type such as image/png, image/jpeg, image/webp, image/gif. */
+  mimeType: string;
+  name?: string;
+}
+
 export interface RunInput {
   prompt: string;
   payload?: Record<string, unknown>;
+  images?: RunInputImage[];
 }
 
 export interface StartRunInput {

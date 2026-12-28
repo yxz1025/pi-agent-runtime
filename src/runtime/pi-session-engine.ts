@@ -170,7 +170,7 @@ export async function createManagedPiSession(
           id: modelId,
           name: modelId,
           reasoning: modelId.includes("reasoner") || modelId.includes("r1"),
-          input: ["text"],
+          input: ["text", "image"],
           cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
           contextWindow:
             opts.agentConfig.contextWindow ??

@@ -93,6 +93,16 @@ export class RunExecutor {
 
     const session = await this.resolveOrCreateSession(input);
     const now = new Date().toISOString();
+    const persistedInput = input.input.images?.length
+      ? {
+          ...input.input,
+          images: input.input.images.map((img) => ({
+            mimeType: img.mimeType,
+            name: img.name,
+            data: "[omitted]",
+          })),
+        }
+      : input.input;
     const run: RunRecord = {
       id: `run_${randomUUID().replace(/-/g, "").slice(0, 16)}`,
       sessionId: session.id,
@@ -102,7 +112,7 @@ export class RunExecutor {
       idempotencyKey: input.idempotencyKey,
       status: "queued",
       mode: input.mode ?? "async",
-      input: input.input,
+      input: persistedInput,
       outputSchema: input.outputSchema,
       toolAudit: [],
       metrics: {
@@ -709,7 +719,17 @@ export class RunExecutor {
       controller.signal.addEventListener("abort", abortHandler, { once: true });
 
       try {
-        await managedSession.session.prompt(userTurn);
+        const promptImages = (input.input.images ?? [])
+          .filter((img) => img.data && img.data !== "[omitted]" && img.mimeType)
+          .map((img) => ({
+            type: "image" as const,
+            data: img.data,
+            mimeType: img.mimeType,
+          }));
+        await managedSession.session.prompt(
+          userTurn,
+          promptImages.length > 0 ? { images: promptImages } : undefined,
+        );
       } finally {
         controller.signal.removeEventListener("abort", abortHandler);
       }

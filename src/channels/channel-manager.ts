@@ -6,12 +6,14 @@ import type {
   ChannelGroupRecord,
   ChannelRecord,
   CompactionSummary,
+  RunInputImage,
   RunRecord,
   StartRunInput,
 } from "../types.ts";
 import {
   createDingTalkStreamConnection,
   DingTalkCardSender,
+  downloadDingTalkImage,
   sendDingTalkMarkdownReply,
   type DingTalkIncomingMessage,
   type DingTalkStreamHandle,
@@ -262,6 +264,33 @@ export class ChannelManager {
       return;
     }
 
+    // Download up to 4 DingTalk image attachments if present
+    const downloadedImages: RunInputImage[] = [];
+    if (msg.attachments && msg.attachments.length > 0) {
+      for (const att of msg.attachments.slice(0, 4)) {
+        try {
+          const img = await downloadDingTalkImage({
+            clientId: channel.credentials.clientId,
+            clientSecret: channel.credentials.clientSecret,
+            downloadCode: att.downloadCode,
+          });
+          downloadedImages.push({
+            name: att.name,
+            data: img.data,
+            mimeType: img.mimeType,
+          });
+        } catch (err) {
+          const errMsg = err instanceof Error ? err.message : String(err);
+          await sendDingTalkMarkdownReply(
+            msg.sessionWebhook,
+            `图片读取失败：${errMsg}`,
+            "图片读取失败",
+          ).catch(() => {});
+          return;
+        }
+      }
+    }
+
     // DingTalk group isolation: auto-compact before answering if cross-day or idle >= 4 hours
     if (
       msg.conversationType === "group" &&
@@ -310,7 +339,10 @@ export class ChannelManager {
       const run = await this.host.startAgentRun(channel.boundAgentId, {
         sessionId: group.sessionId,
         mode: "stream",
-        input: { prompt },
+        input: {
+          prompt,
+          ...(downloadedImages.length > 0 ? { images: downloadedImages } : {}),
+        },
         callerContext: {
           userId: msg.senderId,
           metadata: {
