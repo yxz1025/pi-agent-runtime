@@ -12,6 +12,7 @@ import type {
   CallerContext,
   CreateAgentInput,
   CreateChannelInput,
+  CreateCustomToolInput,
   CreateSessionInput,
   CreateSpaceInput,
   InstallSkillPackageInput,
@@ -23,6 +24,7 @@ import type {
   UpdateAgentInput,
   UpdateChannelGroupInput,
   UpdateChannelInput,
+  UpdateCustomToolInput,
   UpdateModelSettingsInput,
   UpsertSkillInput,
 } from "../types.ts";
@@ -247,6 +249,45 @@ export async function startRuntimeHttpServer(
       // All other /v1/* endpoints require API key (when configured)
       if (!verifyApiKey(req, runtime.config.apiKey)) {
         return sendError(res, 401, "UNAUTHORIZED", "Invalid or missing Bearer API key.");
+      }
+
+      // ===== Admin: Online Custom Tools =====
+      if (pathname === "/v1/admin/tools") {
+        if (method === "GET") {
+          const spaceId = url.searchParams.get("spaceId") ?? undefined;
+          const tools = await runtime.listCustomTools(spaceId);
+          return sendJson(res, 200, { tools });
+        }
+        if (method === "POST") {
+          const { data } = await readJsonBody<CreateCustomToolInput>(req);
+          const created = await runtime.createCustomTool(data);
+          return sendJson(res, 201, created);
+        }
+      }
+      const adminToolMatch = pathname.match(/^\/v1\/admin\/tools\/([^/]+)$/);
+      if (adminToolMatch) {
+        const toolId = decodeURIComponent(adminToolMatch[1]);
+        if (method === "GET") {
+          const tool = await runtime.getSanitizedCustomTool(toolId);
+          if (!tool) return sendError(res, 404, "TOOL_NOT_FOUND", `Tool "${toolId}" not found.`);
+          return sendJson(res, 200, tool);
+        }
+        if (method === "PUT") {
+          const { data } = await readJsonBody<UpdateCustomToolInput>(req);
+          const updated = await runtime.updateCustomTool(toolId, data);
+          return sendJson(res, 200, updated);
+        }
+        if (method === "DELETE") {
+          const deleted = await runtime.deleteCustomTool(toolId);
+          return sendJson(res, deleted ? 200 : 404, { deleted });
+        }
+      }
+      const adminToolTestMatch = pathname.match(/^\/v1\/admin\/tools\/([^/]+)\/test$/);
+      if (method === "POST" && adminToolTestMatch) {
+        const toolId = decodeURIComponent(adminToolTestMatch[1]);
+        const { data } = await readJsonBody<{ params?: Record<string, unknown> }>(req);
+        const result = await runtime.testCustomTool(toolId, data.params ?? {});
+        return sendJson(res, 200, result);
       }
 
       // ===== Admin: Message Channels & Groups =====

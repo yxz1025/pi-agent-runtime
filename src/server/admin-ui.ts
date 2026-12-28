@@ -876,7 +876,7 @@ export const ADMIN_UI_HTML = `<!doctype html>
         <span class="nav-icon">🧩</span> Skill 管理
       </button>
       <button class="nav-item" data-view="mcps" onclick="navigate('mcps')">
-        <span class="nav-icon">🔌</span> 工具管理 (MCP)
+        <span class="nav-icon">🔌</span> 工具管理
       </button>
       <button class="nav-item" data-view="channels" onclick="navigate('channels')">
         <span class="nav-icon">📡</span> 消息通道
@@ -966,11 +966,15 @@ export const ADMIN_UI_HTML = `<!doctype html>
               </div>
 
               <div class="card">
-                <h3>已绑定资产（Skill &amp; MCP）</h3>
-                <div class="grid-2">
+                <h3>已绑定资产（Skill / 自定义工具 / MCP）</h3>
+                <div class="grid-3">
                   <div>
                     <div class="info-item-label">Skill 技能</div>
                     <div id="detailBoundSkills" style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px;"></div>
+                  </div>
+                  <div>
+                    <div class="info-item-label">自定义工具 (Tool)</div>
+                    <div id="detailBoundTools" style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px;"></div>
                   </div>
                   <div>
                     <div class="info-item-label">MCP 工具服务</div>
@@ -1282,10 +1286,108 @@ export const ADMIN_UI_HTML = `<!doctype html>
         </div>
       </section>
 
-      <!-- 6. MCP Tool Management View -->
+      <!-- 6. Tools & MCP Management View -->
       <section id="view-mcps" class="hidden">
-        <h1 class="page-title">工具管理 (MCP)</h1>
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px;gap:12px;flex-wrap:wrap;">
+          <h1 class="page-title" style="margin:0;">工具管理</h1>
+          <div style="display:flex;gap:8px;">
+            <button id="toolsTabCustomBtn" class="primary" onclick="switchToolsSubtab('custom')">🛠 自定义工具 (Tool)</button>
+            <button id="toolsTabMcpBtn" onclick="switchToolsSubtab('mcp')">🔌 MCP 服务</button>
+          </div>
+        </div>
 
+        <!-- Subtab A: Online Custom Tools -->
+        <div id="toolsSubtab-custom">
+          <div class="card">
+            <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+              <h3 id="customToolFormTitle" style="margin:0;">在线创建自定义工具 (Tool)</h3>
+              <button id="customToolResetBtn" class="sm hidden" onclick="resetCustomToolForm()">取消编辑</button>
+            </div>
+            <p class="muted" style="margin-top:0;">无需写代码部署服务，直接在线创建 <strong>HTTP API 工具</strong> 或 <strong>JavaScript 脚本工具</strong>，支持一键测试运行，并可在任意 Agent 中直接勾选关联。</p>
+
+            <div class="grid-3" style="margin-bottom:10px;">
+              <div class="field"><label>工具名称 *（英文标识符）</label><input id="ctName" placeholder="例如：query_order_status" /></div>
+              <div class="field">
+                <label>工具类型</label>
+                <select id="ctKind" onchange="toggleCustomToolKindFields()">
+                  <option value="http">HTTP API 工具（调内部/外部接口）</option>
+                  <option value="script">JavaScript 脚本工具（数据计算/解析）</option>
+                </select>
+              </div>
+              <div class="field"><label>超时时间 (ms)</label><input id="ctTimeout" type="number" value="15000" min="1000" max="60000" /></div>
+            </div>
+            <div class="field" style="margin-bottom:12px;">
+              <label>工具描述 *（告诉大模型何时调用这个工具）</label>
+              <input id="ctDesc" placeholder="例如：根据订单号查询实时订单状态与物流信息" />
+            </div>
+
+            <!-- Parameters Visual Builder -->
+            <div class="field" style="margin-bottom:12px;">
+              <div style="display:flex;justify-content:space-between;align-items:center;">
+                <label>入参定义（自动生成 JSON Schema 供模型填参）</label>
+                <button type="button" class="sm" onclick="addCustomToolParamRow()">+ 添加参数</button>
+              </div>
+              <div id="ctParamsRows" style="margin-top:6px;"></div>
+            </div>
+
+            <!-- HTTP Config -->
+            <div id="ctHttpPanel">
+              <div class="grid-3" style="margin-bottom:10px;">
+                <div class="field">
+                  <label>HTTP 方法</label>
+                  <select id="ctHttpMethod">
+                    <option value="GET">GET</option>
+                    <option value="POST">POST</option>
+                    <option value="PUT">PUT</option>
+                    <option value="PATCH">PATCH</option>
+                    <option value="DELETE">DELETE</option>
+                  </select>
+                </div>
+                <div class="field" style="grid-column:span 2;">
+                  <label>请求 URL *（支持 <code>{{参数名}}</code> 占位符）</label>
+                  <input id="ctHttpUrl" placeholder="https://api.example.com/v1/orders/{{orderId}}" />
+                </div>
+              </div>
+              <div class="grid-2" style="margin-bottom:12px;">
+                <div class="field">
+                  <label>Headers (JSON 对象，加密存库，可选)</label>
+                  <input id="ctHttpHeaders" placeholder='{"Authorization": "Bearer ..."}' />
+                </div>
+                <div class="field">
+                  <label>Body 模板（POST/PUT 可选，留空自动传参数 JSON）</label>
+                  <input id="ctHttpBody" placeholder='{"order_id": "{{orderId}}"}' />
+                </div>
+              </div>
+            </div>
+
+            <!-- Script Config -->
+            <div id="ctScriptPanel" class="hidden" style="margin-bottom:12px;">
+              <div class="field">
+                <label>JavaScript 执行代码（入参为 <code>params</code> 对象，支持 <code>async/await</code> 与 <code>fetch</code>，直接 <code>return</code> 结果）</label>
+                <textarea id="ctScriptCode" class="mono" rows="7" placeholder="// 示例：计算折扣后金额
+const total = Number(params.price || 0) * Number(params.discount || 1);
+return { total: Number(total.toFixed(2)), currency: 'CNY' };"></textarea>
+              </div>
+            </div>
+
+            <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
+              <select id="ctScope" style="height:32px;">
+                <option value="space">仅当前空间可见</option>
+                <option value="global">全局共享</option>
+              </select>
+              <button class="primary" id="ctSubmitBtn" onclick="saveCustomToolForm()">保存工具</button>
+              <label class="check-item"><input id="ctEnabled" type="checkbox" checked /> 启用该工具</label>
+            </div>
+          </div>
+
+          <div class="card">
+            <h3>已创建自定义工具</h3>
+            <div id="customToolsList">加载中...</div>
+          </div>
+        </div>
+
+        <!-- Subtab B: MCP Services -->
+        <div id="toolsSubtab-mcp" class="hidden">
         <div class="card">
           <h3>内置连接器（开箱即用）</h3>
           <p class="muted" style="margin-top:0;">已内置预装官方 MCP 服务，填入连接地址与 Token 后即可启用，创建 Agent 时可直接勾选挂载。</p>
@@ -1369,6 +1471,7 @@ export const ADMIN_UI_HTML = `<!doctype html>
         <div class="card">
           <h3>已注册 MCP 服务</h3>
           <div id="mcpsList">加载中...</div>
+        </div>
         </div>
       </section>
 
@@ -1496,7 +1599,12 @@ export const ADMIN_UI_HTML = `<!doctype html>
         </div>
 
         <div class="field">
-          <label>绑定 MCP 工具服务（来自平台工具管理）</label>
+          <label>绑定自定义工具 (Tool，来自「工具管理」)</label>
+          <div id="agToolsPicker" class="check-list"></div>
+        </div>
+
+        <div class="field">
+          <label>绑定 MCP 工具服务（来自「工具管理」）</label>
           <div id="agMcpsPicker" class="check-list"></div>
         </div>
 
@@ -1625,6 +1733,7 @@ export const ADMIN_UI_HTML = `<!doctype html>
     let modelSettingsCache = null;
     let skillsCache = [];
     let mcpsCache = [];
+    let customToolsCache = [];
 
     // Debug state
     let debugSessionId = "";
@@ -1694,7 +1803,7 @@ export const ADMIN_UI_HTML = `<!doctype html>
       if (key) headers["authorization"] = "Bearer " + key;
       const res = await fetch(path, { ...opts, headers });
       const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data?.error?.message || ("HTTP " + res.status));
+      if (!res.ok) throw new Error(data?.error?.message || (typeof data?.error === "string" ? data.error : "") || ("HTTP " + res.status));
       return data;
     }
 
@@ -1718,7 +1827,7 @@ export const ADMIN_UI_HTML = `<!doctype html>
       if (view === "sessions") loadGlobalSessions();
       if (view === "models") loadModels();
       if (view === "skills") loadSkills();
-      if (view === "mcps") loadMcps();
+      if (view === "mcps") { loadCustomTools(); loadMcps(); }
       if (view === "channels") loadChannelsView();
     }
 
@@ -1857,6 +1966,7 @@ export const ADMIN_UI_HTML = `<!doctype html>
       container.innerHTML = '<div class="agent-grid">' + agentsCache.map((a) => {
         const res = a.config?.resources || {};
         const skillCnt = (a.config?.skillNames || []).length;
+        const toolCnt = (a.config?.customToolIds || []).length;
         const mcpCnt = (a.config?.mcpServerIds || []).length;
         return \`
           <div class="agent-card" onclick="openAgentDetail('\${escapeHtml(a.id)}')">
@@ -1885,6 +1995,7 @@ export const ADMIN_UI_HTML = `<!doctype html>
               <div class="agent-pills">
                 <span class="model-pill">✦ \${escapeHtml(a.config?.modelId || "默认模型")}</span>
                 \${skillCnt ? '<span class="model-pill">🧩 Skill ' + skillCnt + '</span>' : ''}
+                \${toolCnt ? '<span class="model-pill">🛠 Tool ' + toolCnt + '</span>' : ''}
                 \${mcpCnt ? '<span class="model-pill">🔌 MCP ' + mcpCnt + '</span>' : ''}
                 <span class="model-pill mono">\${escapeHtml(a.activeVersion)}</span>
               </div>
@@ -1898,7 +2009,12 @@ export const ADMIN_UI_HTML = `<!doctype html>
     // ===== Agent Detail =====
     async function openAgentDetail(agentId, initialSubtab = "overview") {
       try {
-        currentAgent = await api("/v1/admin/agents/" + encodeURIComponent(agentId));
+        const [ag, ct] = await Promise.all([
+          api("/v1/admin/agents/" + encodeURIComponent(agentId)),
+          api("/v1/admin/tools" + (spaceQuery() ? "?" + spaceQuery() : "")).catch(() => ({ tools: [] })),
+        ]);
+        currentAgent = ag;
+        customToolsCache = ct.tools || [];
         debugSessionId = "";
         debugActiveRunId = "";
         document.getElementById("newApiKeyBanner").classList.add("hidden");
@@ -1992,6 +2108,14 @@ export const ADMIN_UI_HTML = `<!doctype html>
       document.getElementById("detailBoundSkills").innerHTML = skills.length
         ? skills.map((s) => '<span class="badge-tag">🧩 ' + escapeHtml(s) + '</span>').join("")
         : '<span class="muted">未绑定 Skill</span>';
+
+      const toolIds = cfg.customToolIds || [];
+      document.getElementById("detailBoundTools").innerHTML = toolIds.length
+        ? toolIds.map((tid) => {
+            const found = customToolsCache.find((t) => t.id === tid);
+            return '<span class="badge-tag">🛠 ' + escapeHtml(found ? found.name : tid) + '</span>';
+          }).join("")
+        : '<span class="muted">未绑定自定义工具</span>';
 
       const mcps = cfg.mcpServerIds || [];
       document.getElementById("detailBoundMcps").innerHTML = mcps.length
@@ -2799,14 +2923,16 @@ print(resp.json()["outputText"])\`;
     // ===== Create / Edit Agent Modal =====
     async function ensureAssetCaches() {
       const sq = spaceQuery();
-      const [ms, sk, mc] = await Promise.all([
+      const [ms, sk, mc, ct] = await Promise.all([
         api("/v1/models/settings" + (sq ? "?" + sq : "")),
         api("/v1/skills?includeDisabled=false" + (sq ? "&" + sq : "")),
         api("/v1/mcps" + (sq ? "?" + sq : "")),
+        api("/v1/admin/tools" + (sq ? "?" + sq : "")),
       ]);
       modelSettingsCache = ms;
       skillsCache = sk.skills || [];
       mcpsCache = mc.mcps || [];
+      customToolsCache = (ct.tools || []).filter((t) => t.enabled !== false);
     }
 
     function addEnvRow(k = "", v = "") {
@@ -2990,6 +3116,11 @@ print(resp.json()["outputText"])\`;
         ? skillsCache.map((s) => '<label class="check-item"><input type="checkbox" value="' + escapeHtml(s.name) + '" ' + (selectedSkills.has(s.name) ? "checked" : "") + ' /> ' + escapeHtml(s.name) + '</label>').join("")
         : '<span class="muted">暂无可用 Skill，请先在「Skill 管理」中安装</span>';
 
+      const selectedTools = new Set(cfg.customToolIds || []);
+      document.getElementById("agToolsPicker").innerHTML = customToolsCache.length
+        ? customToolsCache.map((t) => '<label class="check-item"><input type="checkbox" value="' + escapeHtml(t.id) + '" ' + (selectedTools.has(t.id) ? "checked" : "") + ' /> ' + escapeHtml(t.name) + ' <span class="muted">(' + escapeHtml(t.kind) + ')</span></label>').join("")
+        : '<span class="muted">暂无自定义工具，可在「工具管理」中在线创建</span>';
+
       const selectedMcps = new Set(cfg.mcpServerIds || []);
       document.getElementById("agMcpsPicker").innerHTML = mcpsCache.length
         ? mcpsCache.map((m) => '<label class="check-item"><input type="checkbox" value="' + escapeHtml(m.id) + '" ' + (selectedMcps.has(m.id) ? "checked" : "") + ' /> ' + escapeHtml(m.id) + '</label>').join("")
@@ -3014,6 +3145,7 @@ print(resp.json()["outputText"])\`;
       if (!name) return toast("请填写 Agent 名称", true);
 
       const skillNames = Array.from(document.querySelectorAll("#agSkillsPicker input:checked")).map((i) => i.value);
+      const customToolIds = Array.from(document.querySelectorAll("#agToolsPicker input:checked")).map((i) => i.value);
       const mcpServerIds = Array.from(document.querySelectorAll("#agMcpsPicker input:checked")).map((i) => i.value);
 
       const envVars = {};
@@ -3037,6 +3169,7 @@ print(resp.json()["outputText"])\`;
         thinkingLevel: document.getElementById("agThinking").value,
         systemPrompt: document.getElementById("agSystemPrompt").value,
         skillNames,
+        customToolIds,
         mcpServerIds,
         envVars,
         resources: {
@@ -3334,6 +3467,236 @@ print(resp.json()["outputText"])\`;
         document.getElementById("provApiKey").value = "";
         toast("自定义模型连接已保存");
         loadModels();
+      } catch (e) { toast(e.message, true); }
+    }
+
+    // ===== Online Custom Tools =====
+    let editingCustomToolId = null;
+
+    function switchToolsSubtab(tab) {
+      const isCustom = tab === "custom";
+      document.getElementById("toolsSubtab-custom").classList.toggle("hidden", !isCustom);
+      document.getElementById("toolsSubtab-mcp").classList.toggle("hidden", isCustom);
+      document.getElementById("toolsTabCustomBtn").classList.toggle("primary", isCustom);
+      document.getElementById("toolsTabMcpBtn").classList.toggle("primary", !isCustom);
+      if (isCustom) loadCustomTools();
+      else loadMcps();
+    }
+
+    function toggleCustomToolKindFields() {
+      const isScript = document.getElementById("ctKind").value === "script";
+      document.getElementById("ctHttpPanel").classList.toggle("hidden", isScript);
+      document.getElementById("ctScriptPanel").classList.toggle("hidden", !isScript);
+    }
+
+    function addCustomToolParamRow(p = {}) {
+      const wrap = document.getElementById("ctParamsRows");
+      const row = document.createElement("div");
+      row.className = "ct-param-row";
+      row.style.cssText = "display:grid;grid-template-columns:1fr 110px 70px 1.6fr auto;gap:6px;margin-bottom:6px;align-items:center;";
+      const t = p.type || "string";
+      row.innerHTML = \`
+        <input class="ctp-name" placeholder="参数名 (如 orderId)" value="\${escapeHtml(p.name || "")}" />
+        <select class="ctp-type">
+          <option value="string" \${t === "string" ? "selected" : ""}>string</option>
+          <option value="number" \${t === "number" ? "selected" : ""}>number</option>
+          <option value="boolean" \${t === "boolean" ? "selected" : ""}>boolean</option>
+          <option value="object" \${t === "object" ? "selected" : ""}>object</option>
+          <option value="array" \${t === "array" ? "selected" : ""}>array</option>
+        </select>
+        <label class="check-item" style="justify-content:center;padding:5px;"><input class="ctp-req" type="checkbox" \${p.required ? "checked" : ""} /> 必填</label>
+        <input class="ctp-desc" placeholder="参数说明（给模型看）" value="\${escapeHtml(p.description || "")}" />
+        <button type="button" class="sm danger" onclick="this.parentElement.remove()">删</button>
+      \`;
+      wrap.appendChild(row);
+    }
+
+    function resetCustomToolForm() {
+      editingCustomToolId = null;
+      document.getElementById("customToolFormTitle").textContent = "在线创建自定义工具 (Tool)";
+      document.getElementById("ctSubmitBtn").textContent = "保存工具";
+      document.getElementById("customToolResetBtn").classList.add("hidden");
+      document.getElementById("ctName").value = "";
+      document.getElementById("ctDesc").value = "";
+      document.getElementById("ctKind").value = "http";
+      document.getElementById("ctTimeout").value = "15000";
+      document.getElementById("ctHttpMethod").value = "GET";
+      document.getElementById("ctHttpUrl").value = "";
+      document.getElementById("ctHttpHeaders").value = "";
+      document.getElementById("ctHttpBody").value = "";
+      document.getElementById("ctScriptCode").value = "";
+      document.getElementById("ctParamsRows").innerHTML = "";
+      document.getElementById("ctEnabled").checked = true;
+      toggleCustomToolKindFields();
+    }
+
+    function editCustomToolItem(toolId) {
+      const t = customToolsCache.find((item) => item.id === toolId);
+      if (!t) return;
+      editingCustomToolId = t.id;
+      document.getElementById("customToolFormTitle").textContent = "编辑自定义工具：" + t.name;
+      document.getElementById("ctSubmitBtn").textContent = "更新工具";
+      document.getElementById("customToolResetBtn").classList.remove("hidden");
+      document.getElementById("ctName").value = t.name || "";
+      document.getElementById("ctDesc").value = t.description || "";
+      document.getElementById("ctKind").value = t.kind || "http";
+      document.getElementById("ctTimeout").value = String(t.timeoutMs || 15000);
+      document.getElementById("ctScope").value = t.spaceId ? "space" : "global";
+      document.getElementById("ctEnabled").checked = t.enabled !== false;
+      document.getElementById("ctParamsRows").innerHTML = "";
+      (t.parameters || []).forEach((p) => addCustomToolParamRow(p));
+      if (t.http) {
+        document.getElementById("ctHttpMethod").value = t.http.method || "GET";
+        document.getElementById("ctHttpUrl").value = t.http.url || "";
+        document.getElementById("ctHttpBody").value = t.http.bodyTemplate || "";
+        document.getElementById("ctHttpHeaders").value = "";
+      }
+      if (t.script) {
+        document.getElementById("ctScriptCode").value = t.script.code || "";
+      }
+      toggleCustomToolKindFields();
+      document.getElementById("workspace").scrollTo({ top: 0, behavior: "smooth" });
+    }
+
+    async function saveCustomToolForm() {
+      const name = document.getElementById("ctName").value.trim();
+      const description = document.getElementById("ctDesc").value.trim();
+      const kind = document.getElementById("ctKind").value;
+      if (!name) return toast("请填写工具名称", true);
+
+      const parameters = [];
+      document.querySelectorAll("#ctParamsRows .ct-param-row").forEach((row) => {
+        const pn = row.querySelector(".ctp-name").value.trim();
+        if (!pn) return;
+        parameters.push({
+          name: pn,
+          type: row.querySelector(".ctp-type").value,
+          required: row.querySelector(".ctp-req").checked,
+          description: row.querySelector(".ctp-desc").value.trim() || undefined,
+        });
+      });
+
+      let headers;
+      const rawHeaders = document.getElementById("ctHttpHeaders").value.trim();
+      if (rawHeaders) {
+        try { headers = JSON.parse(rawHeaders); } catch { return toast("Headers 不是合法 JSON", true); }
+      }
+
+      const payload = {
+        spaceId: document.getElementById("ctScope").value === "global" ? "" : currentSpaceId,
+        name,
+        description,
+        kind,
+        enabled: document.getElementById("ctEnabled").checked,
+        parameters,
+        timeoutMs: Number(document.getElementById("ctTimeout").value) || 15000,
+        ...(kind === "http"
+          ? {
+              http: {
+                method: document.getElementById("ctHttpMethod").value,
+                url: document.getElementById("ctHttpUrl").value.trim(),
+                ...(headers ? { headers } : {}),
+                bodyTemplate: document.getElementById("ctHttpBody").value.trim() || undefined,
+              },
+            }
+          : {
+              script: {
+                runtime: "javascript",
+                code: document.getElementById("ctScriptCode").value,
+              },
+            }),
+      };
+
+      try {
+        if (editingCustomToolId) {
+          await api("/v1/admin/tools/" + encodeURIComponent(editingCustomToolId), {
+            method: "PUT",
+            body: JSON.stringify(payload),
+          });
+          toast("自定义工具 " + name + " 已更新");
+        } else {
+          await api("/v1/admin/tools", {
+            method: "POST",
+            body: JSON.stringify(payload),
+          });
+          toast("自定义工具 " + name + " 创建成功");
+        }
+        resetCustomToolForm();
+        await loadCustomTools();
+      } catch (e) { toast(e.message, true); }
+    }
+
+    async function loadCustomTools() {
+      const el = document.getElementById("customToolsList");
+      if (!el) return;
+      try {
+        const sq = spaceQuery();
+        const data = await api("/v1/admin/tools" + (sq ? "?" + sq : ""));
+        customToolsCache = data.tools || [];
+        if (!customToolsCache.length) {
+          el.innerHTML = '<div class="muted">当前空间暂无自定义工具，可在上方在线创建 HTTP API 或 JS 脚本工具。</div>';
+          return;
+        }
+        el.innerHTML = customToolsCache.map((t) => \`
+          <div class="flat-row" style="align-items:flex-start;">
+            <div style="flex:1;min-width:0;">
+              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                <strong class="mono">\${escapeHtml(t.name)}</strong>
+                <span class="badge-tag">\${t.kind === "script" ? "JS 脚本" : ("HTTP " + escapeHtml(t.http?.method || "GET"))}</span>
+                \${scopeBadgeHtml(t.spaceId)}
+                \${t.enabled === false ? '<span class="badge badge-stopped">已禁用</span>' : '<span class="badge badge-healthy">已启用</span>'}
+              </div>
+              <div class="muted" style="margin-top:4px;">\${escapeHtml(t.description || "无描述")}</div>
+              <div class="muted mono" style="margin-top:2px;font-size:12px;">
+                \${t.kind === "http" ? escapeHtml(t.http?.url || "") : "JavaScript VM Sandbox"} · 参数 \${(t.parameters || []).length} 个
+              </div>
+              <div id="ct-test-out-\${escapeHtml(t.id)}" class="muted" style="margin-top:4px;white-space:pre-wrap;word-break:break-all;"></div>
+            </div>
+            <div style="display:flex;gap:6px;flex-shrink:0;">
+              <button class="sm" data-tid="\${escapeHtml(t.id)}" onclick="testCustomToolItem(this.dataset.tid)">测试运行</button>
+              <button class="sm" data-tid="\${escapeHtml(t.id)}" onclick="editCustomToolItem(this.dataset.tid)">编辑</button>
+              <button class="sm danger" data-tid="\${escapeHtml(t.id)}" onclick="deleteCustomToolItem(this.dataset.tid)">删除</button>
+            </div>
+          </div>
+        \`).join("");
+      } catch (e) { el.innerHTML = '<div style="color:var(--danger)">' + escapeHtml(e.message) + '</div>'; }
+    }
+
+    async function testCustomToolItem(toolId) {
+      const t = customToolsCache.find((item) => item.id === toolId);
+      const sample = {};
+      (t?.parameters || []).forEach((p) => {
+        sample[p.name] = p.type === "number" ? 1 : p.type === "boolean" ? true : "";
+      });
+      const raw = prompt("请输入测试参数 (JSON 对象)：", JSON.stringify(sample));
+      if (raw === null) return;
+      let params;
+      try { params = raw.trim() ? JSON.parse(raw) : {}; } catch { return toast("测试参数不是合法 JSON", true); }
+      const outEl = document.getElementById("ct-test-out-" + toolId);
+      if (outEl) outEl.textContent = "测试执行中...";
+      try {
+        const res = await api("/v1/admin/tools/" + encodeURIComponent(toolId) + "/test", {
+          method: "POST",
+          body: JSON.stringify({ params }),
+        });
+        if (res.ok) {
+          if (outEl) outEl.innerHTML = '<span style="color:var(--ok);">✓ 测试通过 (' + res.durationMs + 'ms)：</span>' + escapeHtml(String(res.output || "").slice(0, 400));
+          toast("工具测试成功 (" + res.durationMs + "ms)");
+        } else {
+          if (outEl) outEl.innerHTML = '<span style="color:var(--danger);">✕ 执行失败 (' + res.durationMs + 'ms)：</span>' + escapeHtml(res.error || "未知错误");
+          toast("工具测试失败", true);
+        }
+      } catch (e) {
+        if (outEl) outEl.innerHTML = '<span style="color:var(--danger);">✕ 请求失败：</span>' + escapeHtml(e.message);
+      }
+    }
+
+    async function deleteCustomToolItem(toolId) {
+      if (!confirm("确定删除该自定义工具？")) return;
+      try {
+        await api("/v1/admin/tools/" + encodeURIComponent(toolId), { method: "DELETE" });
+        toast("自定义工具已删除");
+        await loadCustomTools();
       } catch (e) { toast(e.message, true); }
     }
 

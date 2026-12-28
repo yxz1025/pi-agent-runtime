@@ -11,6 +11,7 @@ import {
   createBuiltinTools,
   ExternalTaskWaitSignal,
 } from "../tools/builtin-tools.ts";
+import { buildCustomAgentTools } from "../tools/custom-tool-runner.ts";
 import { createSandboxTools } from "../tools/sandbox-tools.ts";
 import type { SandboxManager } from "../sandbox/sandbox-manager.ts";
 import type {
@@ -396,6 +397,7 @@ export class RunExecutor {
           if (input.agent) existing.agent = input.agent;
           if (input.skills !== undefined) existing.skills = input.skills;
           if (input.mcpServers !== undefined) existing.mcpServers = input.mcpServers;
+          if (input.customTools !== undefined) existing.customTools = input.customTools;
           if (input.builtinTools !== undefined) existing.builtinTools = input.builtinTools;
           if (input.toolPolicy !== undefined) existing.toolPolicy = input.toolPolicy;
           if (input.contextPolicy !== undefined) existing.contextPolicy = input.contextPolicy;
@@ -420,6 +422,7 @@ export class RunExecutor {
       sandbox: input.sandbox,
       skills: input.skills ?? [],
       mcpServers: input.mcpServers ?? [],
+      customTools: input.customTools ?? [],
       builtinTools: input.builtinTools ?? DEFAULT_BUILTIN_TOOLS,
       toolPolicy: input.toolPolicy ?? { default: "allow" },
       metadata: input.metadata,
@@ -623,10 +626,23 @@ export class RunExecutor {
           }),
       });
 
+      // Load online Custom Tools attached to this session/run
+      const effectiveCustomToolIds = input.customTools ?? session.customTools ?? [];
+      const customToolRecords = [];
+      for (const toolId of effectiveCustomToolIds) {
+        const rec = await this.store.getCustomTool(toolId);
+        if (rec && rec.enabled !== false) customToolRecords.push(rec);
+      }
+      const customAgentTools = buildCustomAgentTools(
+        customToolRecords,
+        input.callerContext,
+      );
+
       // Wrap wait_external_task so we capture ExternalTaskWaitSignal cleanly
       const allTools = [
         ...builtinTools,
         ...sandboxTools,
+        ...customAgentTools,
         ...mcpTools,
         ...this.getHostTools(),
       ].map(

@@ -5,6 +5,7 @@ import type {
   ChannelGroupRecord,
   ChannelRecord,
   ClusterSignal,
+  CustomToolRecord,
   McpServerConfig,
   ModelSettings,
   RunRecord,
@@ -19,11 +20,13 @@ import {
   decryptAgentHarness,
   decryptAgentVersion,
   decryptChannel,
+  decryptCustomTool,
   decryptMcpServer,
   decryptModelSettings,
   encryptAgentHarness,
   encryptAgentVersion,
   encryptChannel,
+  encryptCustomTool,
   encryptMcpServer,
   encryptModelSettings,
   type ClusterSignalListener,
@@ -206,6 +209,13 @@ export class PostgresStateStore implements StateStore {
         UNIQUE(channel_id, conversation_id)
       );
       CREATE INDEX IF NOT EXISTS idx_ar_channel_groups_channel ON ar_channel_groups(channel_id, last_active_at DESC);
+
+      CREATE TABLE IF NOT EXISTS ar_custom_tools (
+        id TEXT PRIMARY KEY,
+        created_at TIMESTAMPTZ NOT NULL,
+        updated_at TIMESTAMPTZ NOT NULL,
+        data JSONB NOT NULL
+      );
     `);
     this.pool = pool;
 
@@ -1012,5 +1022,46 @@ export class PostgresStateStore implements StateStore {
       "DELETE FROM ar_channel_groups WHERE channel_id = $1",
       [channelId],
     );
+  }
+
+  async listCustomTools(): Promise<CustomToolRecord[]> {
+    const { rows } = await this.getPool().query<{ data: CustomToolRecord }>(
+      "SELECT data FROM ar_custom_tools ORDER BY updated_at DESC",
+    );
+    return rows.map((row: { data: CustomToolRecord }) =>
+      decryptCustomTool(row.data, this.cipher),
+    );
+  }
+
+  async getCustomTool(toolId: string): Promise<CustomToolRecord | undefined> {
+    const { rows } = await this.getPool().query<{ data: CustomToolRecord }>(
+      "SELECT data FROM ar_custom_tools WHERE id = $1",
+      [toolId],
+    );
+    return rows[0]?.data
+      ? decryptCustomTool(rows[0].data, this.cipher)
+      : undefined;
+  }
+
+  async saveCustomTool(tool: CustomToolRecord): Promise<void> {
+    const encrypted = encryptCustomTool(tool, this.cipher);
+    await this.getPool().query(
+      `
+        INSERT INTO ar_custom_tools (id, created_at, updated_at, data)
+        VALUES ($1, $2, $3, $4::jsonb)
+        ON CONFLICT (id) DO UPDATE SET
+          updated_at = EXCLUDED.updated_at,
+          data = EXCLUDED.data
+      `,
+      [tool.id, tool.createdAt, tool.updatedAt, JSON.stringify(encrypted)],
+    );
+  }
+
+  async deleteCustomTool(toolId: string): Promise<boolean> {
+    const { rowCount } = await this.getPool().query(
+      "DELETE FROM ar_custom_tools WHERE id = $1",
+      [toolId],
+    );
+    return (rowCount ?? 0) > 0;
   }
 }

@@ -149,6 +149,7 @@ export interface SessionRecord {
   sandbox?: SandboxConfig;
   skills: string[];
   mcpServers: string[];
+  customTools?: string[];
   builtinTools: BuiltinToolName[];
   toolPolicy: ToolPolicy;
   metadata?: Record<string, unknown>;
@@ -170,6 +171,7 @@ export interface CreateSessionInput {
   sandbox?: SandboxConfig;
   skills?: string[];
   mcpServers?: string[];
+  customTools?: string[];
   builtinTools?: BuiltinToolName[];
   toolPolicy?: ToolPolicy;
   metadata?: Record<string, unknown>;
@@ -202,6 +204,7 @@ export interface StartRunInput {
   input: RunInput;
   skills?: string[];
   mcpServers?: string[];
+  customTools?: string[];
   builtinTools?: BuiltinToolName[];
   toolPolicy?: ToolPolicy;
   callerContext?: CallerContext;
@@ -346,6 +349,7 @@ export interface TriggerConfig {
   promptTemplate: string;
   skills?: string[];
   mcpServers?: string[];
+  customTools?: string[];
   builtinTools?: BuiltinToolName[];
   toolPolicy?: ToolPolicy;
   callbackUrl?: string;
@@ -485,6 +489,7 @@ export interface AgentHarnessConfigSnapshot {
   systemPrompt?: string;
   skillNames: string[];
   mcpServerIds: string[];
+  customToolIds?: string[];
   builtinTools: BuiltinToolName[];
   toolPolicy: ToolPolicy;
   envVars: Record<string, string>;
@@ -540,6 +545,7 @@ export interface CreateAgentInput {
   systemPrompt?: string;
   skillNames?: string[];
   mcpServerIds?: string[];
+  customToolIds?: string[];
   builtinTools?: BuiltinToolName[];
   toolPolicy?: ToolPolicy;
   envVars?: Record<string, string>;
@@ -557,6 +563,7 @@ export interface UpdateAgentInput {
   systemPrompt?: string;
   skillNames?: string[];
   mcpServerIds?: string[];
+  customToolIds?: string[];
   builtinTools?: BuiltinToolName[];
   toolPolicy?: ToolPolicy;
   envVars?: Record<string, string>;
@@ -664,4 +671,77 @@ export interface UpdateChannelGroupInput {
   alias?: string;
   enabled?: boolean;
   responsePrompt?: string;
+}
+
+// ── Online Custom Tools (HTTP API / Script) ──
+
+export type CustomToolKind = "http" | "script";
+
+export interface CustomToolParam {
+  name: string;
+  type: "string" | "number" | "boolean" | "object" | "array";
+  description?: string;
+  required?: boolean;
+  defaultValue?: unknown;
+}
+
+export interface CustomToolHttpConfig {
+  method: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
+  url: string;
+  headers?: Record<string, string>;
+  bodyTemplate?: string;
+}
+
+export interface CustomToolScriptConfig {
+  runtime: "javascript";
+  code: string;
+}
+
+export interface CustomToolRecord {
+  id: string;
+  spaceId?: string;
+  name: string;
+  description: string;
+  kind: CustomToolKind;
+  enabled: boolean;
+  parameters: CustomToolParam[];
+  http?: CustomToolHttpConfig;
+  script?: CustomToolScriptConfig;
+  timeoutMs?: number;
+  exposure?: "immediate" | "deferred";
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SanitizedCustomToolRecord
+  extends Omit<CustomToolRecord, "http"> {
+  http?: Omit<CustomToolHttpConfig, "headers"> & {
+    headerKeys: string[];
+  };
+}
+
+export interface CreateCustomToolInput {
+  spaceId?: string;
+  name: string;
+  description: string;
+  kind: CustomToolKind;
+  enabled?: boolean;
+  parameters?: CustomToolParam[];
+  http?: CustomToolHttpConfig;
+  script?: CustomToolScriptConfig;
+  timeoutMs?: number;
+  exposure?: "immediate" | "deferred";
+}
+
+export interface UpdateCustomToolInput {
+  spaceId?: string;
+  name?: string;
+  description?: string;
+  kind?: CustomToolKind;
+  enabled?: boolean;
+  parameters?: CustomToolParam[];
+  http?: CustomToolHttpConfig;
+  script?: CustomToolScriptConfig;
+  timeoutMs?: number;
+  exposure?: "immediate" | "deferred";
 }

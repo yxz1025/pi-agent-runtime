@@ -5,6 +5,7 @@ import type {
   ChannelGroupRecord,
   ChannelRecord,
   ClusterSignal,
+  CustomToolRecord,
   McpServerConfig,
   ModelSettings,
   RunRecord,
@@ -19,11 +20,13 @@ import {
   decryptAgentHarness,
   decryptAgentVersion,
   decryptChannel,
+  decryptCustomTool,
   decryptMcpServer,
   decryptModelSettings,
   encryptAgentHarness,
   encryptAgentVersion,
   encryptChannel,
+  encryptCustomTool,
   encryptMcpServer,
   encryptModelSettings,
   type ClusterSignalListener,
@@ -55,6 +58,7 @@ export class MemoryStateStore implements StateStore {
   private readonly agentVersions = new Map<string, AgentVersionRecord[]>();
   private readonly channels = new Map<string, ChannelRecord>();
   private readonly channelGroups = new Map<string, ChannelGroupRecord>();
+  private readonly customTools = new Map<string, CustomToolRecord>();
   private modelSettings: ModelSettings | undefined;
 
   constructor(private readonly cipher = new SecretCipher()) {}
@@ -480,5 +484,24 @@ export class MemoryStateStore implements StateStore {
     for (const [id, g] of this.channelGroups.entries()) {
       if (g.channelId === channelId) this.channelGroups.delete(id);
     }
+  }
+
+  async listCustomTools(): Promise<CustomToolRecord[]> {
+    return [...this.customTools.values()]
+      .map((t) => decryptCustomTool(clone(t), this.cipher))
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  }
+
+  async getCustomTool(toolId: string): Promise<CustomToolRecord | undefined> {
+    const found = this.customTools.get(toolId);
+    return found ? decryptCustomTool(clone(found), this.cipher) : undefined;
+  }
+
+  async saveCustomTool(tool: CustomToolRecord): Promise<void> {
+    this.customTools.set(tool.id, encryptCustomTool(clone(tool), this.cipher));
+  }
+
+  async deleteCustomTool(toolId: string): Promise<boolean> {
+    return this.customTools.delete(toolId);
   }
 }

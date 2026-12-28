@@ -5,6 +5,7 @@ import type {
   ChannelGroupRecord,
   ChannelRecord,
   ClusterSignal,
+  CustomToolRecord,
   McpServerConfig,
   ModelSettings,
   RunRecord,
@@ -120,6 +121,12 @@ export interface StateStore {
   saveChannelGroup(group: ChannelGroupRecord): Promise<void>;
   deleteChannelGroup(groupId: string): Promise<boolean>;
   deleteChannelGroupsByChannel(channelId: string): Promise<void>;
+
+  // Online Custom Tools
+  listCustomTools(): Promise<CustomToolRecord[]>;
+  getCustomTool(toolId: string): Promise<CustomToolRecord | undefined>;
+  saveCustomTool(tool: CustomToolRecord): Promise<void>;
+  deleteCustomTool(toolId: string): Promise<boolean>;
 }
 
 export function encryptAgentHarness(
@@ -250,6 +257,34 @@ export function decryptChannel(
       clientSecret: channel.credentials.clientSecret
         ? cipher.decrypt(channel.credentials.clientSecret)
         : "",
+    },
+  };
+}
+
+export function encryptCustomTool(
+  tool: CustomToolRecord,
+  cipher: SecretCipher,
+): CustomToolRecord {
+  if (!tool.http?.headers) return tool;
+  return {
+    ...tool,
+    http: {
+      ...tool.http,
+      headers: cipher.encryptRecord(tool.http.headers),
+    },
+  };
+}
+
+export function decryptCustomTool(
+  tool: CustomToolRecord,
+  cipher: SecretCipher,
+): CustomToolRecord {
+  if (!tool.http?.headers) return tool;
+  return {
+    ...tool,
+    http: {
+      ...tool.http,
+      headers: cipher.decryptRecord(tool.http.headers),
     },
   };
 }

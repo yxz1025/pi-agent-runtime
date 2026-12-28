@@ -20,6 +20,7 @@ import { SkillRegistry } from "../skills/skill-registry.ts";
 import { createStateStore, type StateStore } from "../store/store.ts";
 import { CronScheduler } from "../triggers/cron-scheduler.ts";
 import { TriggerRegistry } from "../triggers/trigger-registry.ts";
+import { executeCustomTool } from "../tools/custom-tool-runner.ts";
 import type {
   AgentHarnessConfigSnapshot,
   AgentHarnessRecord,
@@ -35,8 +36,10 @@ import type {
   ContextBudgetEstimate,
   CreateAgentInput,
   CreateChannelInput,
+  CreateCustomToolInput,
   CreateSessionInput,
   CreateSpaceInput,
+  CustomToolRecord,
   HostTool,
   InstallSkillPackageInput,
   McpServerConfig,
@@ -46,6 +49,7 @@ import type {
   SanitizedAgentHarnessConfigSnapshot,
   SanitizedAgentHarnessRecord,
   SanitizedChannelRecord,
+  SanitizedCustomToolRecord,
   SanitizedModelProviderSetting,
   SanitizedModelSettings,
   SessionRecord,
@@ -55,6 +59,7 @@ import type {
   UpdateAgentInput,
   UpdateChannelGroupInput,
   UpdateChannelInput,
+  UpdateCustomToolInput,
   UpdateModelSettingsInput,
 } from "../types.ts";
 import { RunExecutor } from "./executor.ts";
@@ -399,6 +404,7 @@ export class AgentRuntime {
       systemPrompt: input.systemPrompt ?? "",
       skillNames: Array.isArray(input.skillNames) ? input.skillNames : [],
       mcpServerIds: Array.isArray(input.mcpServerIds) ? input.mcpServerIds : [],
+      customToolIds: Array.isArray(input.customToolIds) ? input.customToolIds : [],
       builtinTools:
         Array.isArray(input.builtinTools) && input.builtinTools.length > 0
           ? input.builtinTools
@@ -490,6 +496,10 @@ export class AgentRuntime {
         input.mcpServerIds !== undefined
           ? input.mcpServerIds
           : existing.config.mcpServerIds,
+      customToolIds:
+        input.customToolIds !== undefined
+          ? input.customToolIds
+          : existing.config.customToolIds ?? [],
       builtinTools:
         input.builtinTools !== undefined
           ? input.builtinTools
@@ -671,6 +681,7 @@ export class AgentRuntime {
       },
       skills: input.skills ?? cfg.skillNames,
       mcpServers: input.mcpServers ?? cfg.mcpServerIds,
+      customTools: input.customTools ?? cfg.customToolIds ?? [],
       builtinTools: input.builtinTools ?? cfg.builtinTools,
       toolPolicy: input.toolPolicy ?? cfg.toolPolicy,
       contextPolicy: input.contextPolicy ?? cfg.contextPolicy,
@@ -707,6 +718,7 @@ export class AgentRuntime {
       sandbox: input.sandbox,
       skills: input.skills ?? [],
       mcpServers: input.mcpServers ?? [],
+      customTools: input.customTools ?? [],
       builtinTools: input.builtinTools ?? DEFAULT_BUILTIN_TOOLS,
       toolPolicy: input.toolPolicy ?? { default: "allow" },
       metadata: input.metadata,
@@ -1226,6 +1238,165 @@ export class AgentRuntime {
     const group = await this.store.getChannelGroup(groupId);
     if (!group || group.channelId !== channelId) return false;
     return this.store.deleteChannelGroup(groupId);
+  }
+
+  // ===== Online Custom Tools =====
+
+  private sanitizeCustomTool(tool: CustomToolRecord): SanitizedCustomToolRecord {
+    if (!tool.http) return { ...tool, http: undefined };
+    const { headers, ...restHttp } = tool.http;
+    return {
+      ...tool,
+      http: {
+        ...restHttp,
+        headerKeys: Object.keys(headers ?? {}),
+      },
+    };
+  }
+
+  async listCustomTools(spaceId?: string): Promise<SanitizedCustomToolRecord[]> {
+    const all = await this.store.listCustomTools();
+    return all
+      .filter((t) => !spaceId || !t.spaceId || t.spaceId === spaceId)
+      .map((t) => this.sanitizeCustomTool(t));
+  }
+
+  async getSanitizedCustomTool(
+    toolId: string,
+  ): Promise<SanitizedCustomToolRecord | undefined> {
+    const found = await this.store.getCustomTool(toolId);
+    return found ? this.sanitizeCustomTool(found) : undefined;
+  }
+
+  async createCustomTool(
+    input: CreateCustomToolInput,
+  ): Promise<SanitizedCustomToolRecord> {
+    const name = input.name?.trim();
+    if (!name || !/^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/.test(name)) {
+      throw new Error("工具名称必须以字母开头，仅包含字母、数字、下划线或连字符（最长 64 字符）");
+    }
+    const kind = input.kind === "script" ? "script" : "http";
+    if (kind === "http" && !input.http?.url?.trim()) {
+      throw new Error("HTTP 工具必须填写请求 URL");
+    }
+    if (kind === "script" && !input.script?.code?.trim()) {
+      throw new Error("脚本工具必须填写 JavaScript 执行代码");
+    }
+    const now = new Date().toISOString();
+    const record: CustomToolRecord = {
+      id: `tool_${randomUUID().replace(/-/g, "").slice(0, 12)}`,
+      spaceId: input.spaceId?.trim() || undefined,
+      name,
+      description: input.description?.trim() || "",
+      kind,
+      enabled: input.enabled !== false,
+      parameters: Array.isArray(input.parameters) ? input.parameters : [],
+      ...(kind === "http" && input.http
+        ? {
+            http: {
+              method: input.http.method || "GET",
+              url: input.http.url.trim(),
+              headers: input.http.headers,
+              bodyTemplate: input.http.bodyTemplate,
+            },
+          }
+        : {}),
+      ...(kind === "script" && input.script
+        ? {
+            script: {
+              runtime: "javascript" as const,
+              code: input.script.code,
+            },
+          }
+        : {}),
+      timeoutMs: input.timeoutMs,
+      exposure: input.exposure === "deferred" ? "deferred" : "immediate",
+      createdAt: now,
+      updatedAt: now,
+    };
+    await this.store.saveCustomTool(record);
+    return this.sanitizeCustomTool(record);
+  }
+
+  async updateCustomTool(
+    toolId: string,
+    input: UpdateCustomToolInput,
+  ): Promise<SanitizedCustomToolRecord> {
+    const existing = await this.store.getCustomTool(toolId);
+    if (!existing) throw new Error(`Custom tool "${toolId}" not found.`);
+    const nextName =
+      input.name !== undefined ? input.name.trim() : existing.name;
+    if (!nextName || !/^[a-zA-Z][a-zA-Z0-9_-]{0,63}$/.test(nextName)) {
+      throw new Error("工具名称格式不合法");
+    }
+    const nextKind = input.kind ?? existing.kind;
+    const mergedHeaders =
+      input.http?.headers !== undefined
+        ? input.http.headers
+        : existing.http?.headers;
+
+    const updated: CustomToolRecord = {
+      ...existing,
+      spaceId:
+        input.spaceId !== undefined
+          ? input.spaceId.trim() || undefined
+          : existing.spaceId,
+      name: nextName,
+      description:
+        input.description !== undefined
+          ? input.description.trim()
+          : existing.description,
+      kind: nextKind,
+      enabled: input.enabled !== undefined ? input.enabled : existing.enabled,
+      parameters: input.parameters ?? existing.parameters,
+      http:
+        nextKind === "http"
+          ? {
+              method: input.http?.method ?? existing.http?.method ?? "GET",
+              url: input.http?.url?.trim() ?? existing.http?.url ?? "",
+              ...(mergedHeaders ? { headers: mergedHeaders } : {}),
+              bodyTemplate:
+                input.http?.bodyTemplate !== undefined
+                  ? input.http.bodyTemplate
+                  : existing.http?.bodyTemplate,
+            }
+          : undefined,
+      script:
+        nextKind === "script"
+          ? {
+              runtime: "javascript",
+              code: input.script?.code ?? existing.script?.code ?? "",
+            }
+          : undefined,
+      timeoutMs: input.timeoutMs ?? existing.timeoutMs,
+      exposure: input.exposure ?? existing.exposure,
+      updatedAt: new Date().toISOString(),
+    };
+    await this.store.saveCustomTool(updated);
+    return this.sanitizeCustomTool(updated);
+  }
+
+  async deleteCustomTool(toolId: string): Promise<boolean> {
+    return this.store.deleteCustomTool(toolId);
+  }
+
+  async testCustomTool(
+    toolId: string,
+    params: Record<string, unknown> = {},
+  ): Promise<{ ok: boolean; output?: string; durationMs: number; error?: string }> {
+    const tool = await this.store.getCustomTool(toolId);
+    if (!tool) throw new Error(`Custom tool "${toolId}" not found.`);
+    const started = Date.now();
+    try {
+      const res = await executeCustomTool(tool, params);
+      return { ok: true, output: res.output, durationMs: res.durationMs };
+    } catch (err) {
+      return {
+        ok: false,
+        durationMs: Date.now() - started,
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
   }
 }
 

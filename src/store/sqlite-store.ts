@@ -8,6 +8,7 @@ import type {
   ChannelGroupRecord,
   ChannelRecord,
   ClusterSignal,
+  CustomToolRecord,
   McpServerConfig,
   ModelSettings,
   RunRecord,
@@ -22,11 +23,13 @@ import {
   decryptAgentHarness,
   decryptAgentVersion,
   decryptChannel,
+  decryptCustomTool,
   decryptMcpServer,
   decryptModelSettings,
   encryptAgentHarness,
   encryptAgentVersion,
   encryptChannel,
+  encryptCustomTool,
   encryptMcpServer,
   encryptModelSettings,
   type ClusterSignalListener,
@@ -185,6 +188,13 @@ export class SqliteStateStore implements StateStore {
         UNIQUE(channel_id, conversation_id)
       );
       CREATE INDEX IF NOT EXISTS idx_channel_groups_channel ON channel_groups(channel_id, last_active_at DESC);
+
+      CREATE TABLE IF NOT EXISTS custom_tools (
+        id TEXT PRIMARY KEY,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        data TEXT NOT NULL
+      );
     `);
     this.db = db;
   }
@@ -895,5 +905,43 @@ export class SqliteStateStore implements StateStore {
     this.getDb()
       .prepare("DELETE FROM channel_groups WHERE channel_id = ?")
       .run(channelId);
+  }
+
+  async listCustomTools(): Promise<CustomToolRecord[]> {
+    const rows = this.getDb()
+      .prepare("SELECT data FROM custom_tools ORDER BY updated_at DESC")
+      .all() as { data: string }[];
+    return rows.map((row) =>
+      decryptCustomTool(JSON.parse(row.data) as CustomToolRecord, this.cipher),
+    );
+  }
+
+  async getCustomTool(toolId: string): Promise<CustomToolRecord | undefined> {
+    const row = this.getDb()
+      .prepare("SELECT data FROM custom_tools WHERE id = ?")
+      .get(toolId) as { data: string } | undefined;
+    return row
+      ? decryptCustomTool(JSON.parse(row.data) as CustomToolRecord, this.cipher)
+      : undefined;
+  }
+
+  async saveCustomTool(tool: CustomToolRecord): Promise<void> {
+    const encrypted = encryptCustomTool(tool, this.cipher);
+    this.getDb()
+      .prepare(`
+        INSERT INTO custom_tools (id, created_at, updated_at, data)
+        VALUES (?, ?, ?, ?)
+        ON CONFLICT(id) DO UPDATE SET
+          updated_at = excluded.updated_at,
+          data = excluded.data
+      `)
+      .run(tool.id, tool.createdAt, tool.updatedAt, JSON.stringify(encrypted));
+  }
+
+  async deleteCustomTool(toolId: string): Promise<boolean> {
+    const result = this.getDb()
+      .prepare("DELETE FROM custom_tools WHERE id = ?")
+      .run(toolId);
+    return Number(result.changes) > 0;
   }
 }
