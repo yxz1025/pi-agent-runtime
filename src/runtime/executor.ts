@@ -463,7 +463,11 @@ export class RunExecutor {
     this.abortControllers.set(run.id, controller);
 
     const timeoutMs = input.timeoutMs ?? this.config.defaultRunTimeoutMs;
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, timeoutMs);
 
     const workerId = this.config.instanceId;
     const leaseMs = this.config.runLeaseMs;
@@ -774,10 +778,26 @@ export class RunExecutor {
         onToolStart: (entry) => {
           run.metrics.toolCalls += 1;
           run.toolAudit.push(entry);
+          const rawInput =
+            entry.input && typeof entry.input === "object" && !Array.isArray(entry.input)
+              ? (entry.input as Record<string, unknown>)
+              : undefined;
+          const inputHint = rawInput
+            ? {
+                action: typeof rawInput.action === "string" ? rawInput.action : undefined,
+                target: typeof rawInput.target === "string" ? rawInput.target : undefined,
+                name: typeof rawInput.name === "string" ? rawInput.name : undefined,
+                query:
+                  typeof rawInput.query === "string"
+                    ? rawInput.query.slice(0, 80)
+                    : undefined,
+              }
+            : undefined;
           this.eventBus.emit(run.id, session.id, "tool.start", {
             toolCallId: entry.toolCallId,
             toolName: entry.toolName,
             status: entry.status,
+            inputHint,
           });
         },
         onToolEnd: (entry) => {
@@ -956,6 +976,21 @@ export class RunExecutor {
       }
 
       if (controller.signal.aborted) {
+        if (timedOut) {
+          run.status = "failed";
+          run.error = {
+            code: "RUN_TIMEOUT",
+            message: `执行超时（已超过 ${Math.round(timeoutMs / 1000)} 秒），可尝试缩小查询范围或拆分问题`,
+          };
+          run.completedAt = new Date().toISOString();
+          run.updatedAt = run.completedAt;
+          await this.store.saveRun(run);
+          this.eventBus.emit(run.id, session.id, "run.failed", {
+            error: run.error,
+          });
+          await this.notifyCallback(run);
+          return;
+        }
         run.status = "cancelled";
         run.completedAt = new Date().toISOString();
         run.updatedAt = run.completedAt;
@@ -1032,10 +1067,23 @@ export class RunExecutor {
         return;
       }
 
-      run.status = controller.signal.aborted ? "cancelled" : "failed";
+      const isTimeoutAbort = controller.signal.aborted && timedOut;
+      run.status = isTimeoutAbort
+        ? "failed"
+        : controller.signal.aborted
+          ? "cancelled"
+          : "failed";
       run.error = {
-        code: controller.signal.aborted ? "RUN_TIMEOUT_OR_CANCELLED" : "RUN_EXECUTION_ERROR",
-        message: error instanceof Error ? error.message : String(error),
+        code: isTimeoutAbort
+          ? "RUN_TIMEOUT"
+          : controller.signal.aborted
+            ? "RUN_CANCELLED"
+            : "RUN_EXECUTION_ERROR",
+        message: isTimeoutAbort
+          ? `执行超时（已超过 ${Math.round(timeoutMs / 1000)} 秒），可尝试缩小查询范围或拆分问题`
+          : error instanceof Error
+            ? error.message
+            : String(error),
       };
       run.metrics.durationMs = Date.now() - startedAtMs;
       run.completedAt = new Date().toISOString();

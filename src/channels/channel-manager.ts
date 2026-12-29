@@ -504,6 +504,51 @@ export class ChannelManager {
     }
   }
 
+  private describeToolStep(
+    toolName: string,
+    inputHint?: Record<string, unknown>,
+  ): string {
+    const name = (toolName || "").trim();
+    const lower = name.toLowerCase();
+
+    if (lower === "consult_agent") {
+      const action = typeof inputHint?.action === "string" ? inputHint.action : "";
+      const target = typeof inputHint?.target === "string" ? inputHint.target.trim() : "";
+      if (action === "list" && !target) return "查看可协同的专家 Agent";
+      return target ? `协同「${target}」排查中` : "协同专家 Agent 排查中";
+    }
+    if (lower === "subagent") return "派生子 Agent 深入分析";
+    if (lower === "read_skill") {
+      const skillName = typeof inputHint?.name === "string" ? inputHint.name.trim() : "";
+      return skillName ? `读取技能 ${skillName}` : "读取技能规范";
+    }
+    if (lower === "tool_search") return "检索可用工具";
+    if (lower === "memory_recall") return "检索长期记忆";
+    if (lower === "memory_write") return "写入长期记忆";
+    if (lower === "web_search" || lower === "web_fetch") return "联网检索资料";
+    if (lower === "http_request") return "调用外部 HTTP 接口";
+    if (lower === "sandbox_exec") return "在沙箱中执行脚本命令";
+    if (lower.startsWith("sandbox_")) return "操作沙箱文件";
+
+    const mcpSep = name.indexOf("__");
+    if (mcpSep > 0) {
+      const server = name.slice(0, mcpSep);
+      const tool = name.slice(mcpSep + 2);
+      if (/log|aiops/i.test(server) || /log/i.test(tool)) {
+        return `查询 ${server} 线上日志`;
+      }
+      if (/gitlab|git/i.test(server) || /mr|merge|repo|file|tree/i.test(tool)) {
+        return `检索 ${server} 代码仓库`;
+      }
+      if (/sql|table|schema|column|index|oracle|mysql|只读|库/i.test(name)) {
+        return `查询 ${server} 数据库`;
+      }
+      return `调用 ${server} (${tool})`;
+    }
+
+    return name ? `执行 ${name}` : "执行工具";
+  }
+
   private waitForRunAndStream(
     runId: string,
     onProgress: (text: string, isDone: boolean) => Promise<void>,
@@ -511,9 +556,62 @@ export class ChannelManager {
     return new Promise((resolve, reject) => {
       let acc = "";
       let lastFlushedAt = 0;
+      let lastSentMarkdown = "";
+      let flushTimer: NodeJS.Timeout | undefined;
       let unsubscribe: (() => void) | undefined;
 
+      const steps: Array<{ id: string; label: string; status: "running" | "done" | "error" }> = [];
+
+      const renderProgress = (): string => {
+        const hasRunning = steps.some((s) => s.status === "running");
+        const trimmed = acc.trim();
+        if (trimmed && !hasRunning) {
+          return trimmed;
+        }
+        const recent = steps.slice(-6);
+        if (recent.length === 0) {
+          return trimmed || "⏳ 正在分析问题…";
+        }
+        const lines = recent.map((s) => {
+          const icon = s.status === "running" ? "⏳" : s.status === "error" ? "⚠️" : "✓";
+          return `- ${icon} ${s.label}${s.status === "running" ? "…" : ""}`;
+        });
+        const header = hasRunning ? "**正在排查处理中…**" : "**正在汇总结果…**";
+        const body = `${header}\n\n${lines.join("\n")}`;
+        return trimmed ? `${body}\n\n---\n\n${trimmed}` : body;
+      };
+
+      const scheduleFlush = (immediate = false) => {
+        const md = renderProgress();
+        if (!md || md === lastSentMarkdown) return;
+        const now = Date.now();
+        const elapsed = now - lastFlushedAt;
+        if (immediate || elapsed >= 900) {
+          if (flushTimer) {
+            clearTimeout(flushTimer);
+            flushTimer = undefined;
+          }
+          lastFlushedAt = now;
+          lastSentMarkdown = md;
+          void onProgress(md, false);
+        } else if (!flushTimer) {
+          flushTimer = setTimeout(() => {
+            flushTimer = undefined;
+            const latest = renderProgress();
+            if (latest && latest !== lastSentMarkdown) {
+              lastFlushedAt = Date.now();
+              lastSentMarkdown = latest;
+              void onProgress(latest, false);
+            }
+          }, 900 - elapsed);
+        }
+      };
+
       const finish = (err?: Error, output?: string) => {
+        if (flushTimer) {
+          clearTimeout(flushTimer);
+          flushTimer = undefined;
+        }
         unsubscribe?.();
         unsubscribe = undefined;
         if (err) reject(err);
@@ -524,11 +622,38 @@ export class ChannelManager {
         .subscribeWithStoreReplay(runId, (event) => {
           if (event.type === "message.delta" && typeof event.data?.delta === "string") {
             acc += event.data.delta;
-            const now = Date.now();
-            if (now - lastFlushedAt >= 600) {
-              lastFlushedAt = now;
-              void onProgress(acc, false);
+            scheduleFlush(false);
+          } else if (event.type === "tool.start") {
+            const toolCallId = String(event.data?.toolCallId ?? `t_${steps.length}`);
+            const toolName = String(event.data?.toolName ?? "");
+            const inputHint =
+              event.data?.inputHint && typeof event.data.inputHint === "object"
+                ? (event.data.inputHint as Record<string, unknown>)
+                : undefined;
+            const label = this.describeToolStep(toolName, inputHint);
+            const existing = steps.find((s) => s.id === toolCallId);
+            if (existing) {
+              existing.label = label;
+              existing.status = "running";
+            } else {
+              steps.push({ id: toolCallId, label, status: "running" });
             }
+            scheduleFlush(true);
+          } else if (event.type === "tool.end") {
+            const toolCallId = String(event.data?.toolCallId ?? "");
+            const isError = Boolean(event.data?.isError);
+            const existing = steps.find((s) => s.id === toolCallId);
+            if (existing) {
+              existing.status = isError ? "error" : "done";
+            }
+            scheduleFlush(false);
+          } else if (event.type === "context.compacting") {
+            steps.push({ id: `compact_${steps.length}`, label: "自动压缩会话上下文", status: "running" });
+            scheduleFlush(true);
+          } else if (event.type === "context.compacted") {
+            const runningCompact = [...steps].reverse().find((s) => s.id.startsWith("compact_") && s.status === "running");
+            if (runningCompact) runningCompact.status = "done";
+            scheduleFlush(false);
           } else if (event.type === "run.completed") {
             const out =
               acc ||
