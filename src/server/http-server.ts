@@ -515,11 +515,33 @@ export async function startRuntimeHttpServer(
       const adminAgentMemoriesMatch = pathname.match(
         /^\/v1\/admin\/agents\/([^/]+)\/memories$/,
       );
-      if (method === "GET" && adminAgentMemoriesMatch) {
+      if (adminAgentMemoriesMatch) {
         const agentId = decodeURIComponent(adminAgentMemoriesMatch[1]);
-        const q = url.searchParams.get("q") ?? undefined;
-        const memories = await runtime.listAgentMemories(agentId, q);
-        return sendJson(res, 200, { memories });
+        if (method === "GET") {
+          const q = url.searchParams.get("q") ?? undefined;
+          const memories = await runtime.listAgentMemories(agentId, q);
+          return sendJson(res, 200, { memories });
+        }
+        if (method === "POST") {
+          const { data } = await readJsonBody<{
+            id?: string;
+            key?: string;
+            category?: string;
+            content?: string;
+            tags?: string[];
+          }>(req);
+          if (!data.content?.trim()) {
+            return sendError(res, 400, "INVALID_INPUT", "content is required.");
+          }
+          const saved = await runtime.upsertAgentMemory(agentId, {
+            id: data.id,
+            key: data.key,
+            category: data.category,
+            content: data.content,
+            tags: data.tags,
+          });
+          return sendJson(res, 200, saved);
+        }
       }
       const adminAgentMemoryItemMatch = pathname.match(
         /^\/v1\/admin\/agents\/([^/]+)\/memories\/([^/]+)$/,

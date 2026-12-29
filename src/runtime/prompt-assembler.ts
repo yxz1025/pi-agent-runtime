@@ -1,4 +1,5 @@
 import type {
+  AgentMemoryRecord,
   AgentProfileOverlay,
   CallerContext,
   SkillMetadata,
@@ -8,6 +9,7 @@ export interface PromptAssemblyInput {
   baseSystemPrompt?: string;
   profile?: AgentProfileOverlay;
   skills: SkillMetadata[];
+  memories?: AgentMemoryRecord[];
   callerContext?: CallerContext;
 }
 
@@ -58,6 +60,21 @@ export function assembleSystemPrompt(input: PromptAssemblyInput): string {
     );
     sections.push(
       `## Available Skills (call \`read_skill\` when applicable)\n${skillLines.join("\n")}`,
+    );
+  }
+
+  if (input.memories && input.memories.length > 0) {
+    const memLines = input.memories.map((mem) => {
+      const label = [mem.category, mem.key].filter(Boolean).join("/");
+      const tagSuffix = mem.tags?.length ? ` [标签: ${mem.tags.join(", ")}]` : "";
+      return `- ${label ? `**${label}**: ` : ""}${mem.content}${tagSuffix}`;
+    });
+    sections.push(
+      [
+        "## Long-Term Memory & Distilled Playbooks (优先复用，避免重复摸索)",
+        "以下是你过去成功排查后沉淀的可复用经验（库表路由、字段口径、日志/代码路径等）。若当前问题匹配其中条目，请直接按经验执行查询，无需重新全库搜表；若实际查询结果与记忆有出入，以最新实查结果为准并用 `memory_write` 更新该条记忆：",
+        ...memLines,
+      ].join("\n"),
     );
   }
 

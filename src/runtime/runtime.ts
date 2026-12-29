@@ -1395,6 +1395,45 @@ export class AgentRuntime {
     return this.store.listAgentMemories({ agentId, query, limit });
   }
 
+  async upsertAgentMemory(
+    agentId: string,
+    input: {
+      id?: string;
+      key?: string;
+      category?: string;
+      content: string;
+      tags?: string[];
+    },
+  ) {
+    const agent = await this.store.getAgent(agentId);
+    if (!agent) throw new Error(`Agent "${agentId}" not found.`);
+    const content = (input.content ?? "").trim();
+    if (!content) throw new Error("记忆内容不能为空。");
+    const key = input.key?.trim() || undefined;
+    const existing = await this.store.listAgentMemories({ agentId, limit: 100 });
+    const matched = input.id
+      ? existing.find((m) => m.id === input.id)
+      : key
+        ? existing.find((m) => m.key?.toLowerCase() === key.toLowerCase())
+        : undefined;
+    const now = new Date().toISOString();
+    const record = {
+      id: matched?.id ?? `mem_${randomUUID().replace(/-/g, "").slice(0, 12)}`,
+      spaceId: agent.spaceId,
+      agentId,
+      key,
+      category: input.category?.trim() || matched?.category || "manual",
+      content,
+      tags: Array.isArray(input.tags)
+        ? input.tags.map((t) => String(t).trim()).filter(Boolean)
+        : matched?.tags ?? [],
+      createdAt: matched?.createdAt ?? now,
+      updatedAt: now,
+    };
+    await this.store.saveAgentMemory(record);
+    return record;
+  }
+
   async deleteAgentMemory(memoryId: string): Promise<boolean> {
     return this.store.deleteAgentMemory(memoryId);
   }

@@ -27,6 +27,10 @@ import type {
   StartRunInput,
 } from "../types.ts";
 import {
+  distillRunMemories,
+  selectRelevantMemories,
+} from "./memory-distiller.ts";
+import {
   ApprovalRequiredSignal,
   createManagedPiSession,
 } from "./pi-session-engine.ts";
@@ -594,10 +598,20 @@ export class RunExecutor {
         });
       }
 
+      const injectedMemories = session.agentId
+        ? selectRelevantMemories(
+            await this.store
+              .listAgentMemories({ agentId: session.agentId, limit: 40 })
+              .catch(() => []),
+            input.input.prompt,
+          )
+        : [];
+
       const systemPrompt = assembleSystemPrompt({
         baseSystemPrompt: effectiveAgent.systemPrompt,
         profile: effectiveAgent.profile,
         skills,
+        memories: injectedMemories,
         callerContext: input.callerContext,
       });
 
@@ -1028,6 +1042,21 @@ export class RunExecutor {
         metrics: run.metrics,
       });
       await this.notifyCallback(run);
+
+      // Async post-run memory distillation (fire-and-forget; never delays user response)
+      if (session.agentId) {
+        const agentIdForDistill = session.agentId;
+        const runSnapshot = { ...run };
+        void distillRunMemories({
+          config: this.config,
+          store: this.store,
+          modelSettings,
+          agentConfig: effectiveAgent,
+          spaceId: session.spaceId,
+          agentId: agentIdForDistill,
+          run: runSnapshot,
+        }).catch(() => {});
+      }
     } catch (error) {
       if (capturedApproval) {
         run.status = "waiting_approval";

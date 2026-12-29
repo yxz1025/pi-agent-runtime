@@ -1075,6 +1075,7 @@ export const ADMIN_UI_HTML = `<!doctype html>
             <button class="nav-item" data-dtab="sessions" onclick="switchDetailTab('sessions')">实例与 Session</button>
             <button class="nav-item" data-dtab="api" onclick="switchDetailTab('api')">API 访问</button>
             <button class="nav-item" data-dtab="channels" onclick="switchDetailTab('channels')">外部渠道配置</button>
+            <button class="nav-item" data-dtab="memories" onclick="switchDetailTab('memories')">长期记忆</button>
             <button class="nav-item" data-dtab="observability" onclick="switchDetailTab('observability')">可观测</button>
           </nav>
 
@@ -1334,6 +1335,56 @@ export const ADMIN_UI_HTML = `<!doctype html>
                   <button class="sm" onclick="loadAgentObservability()">↻ 刷新</button>
                 </div>
                 <div id="detailRunsTable">加载中...</div>
+              </div>
+            </div>
+
+            <!-- Subtab 9: Long-Term Memories -->
+            <div id="dtab-memories" class="hidden">
+              <div class="card">
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+                  <h3 id="memFormTitle" style="margin:0;">新增 / 更新长期记忆</h3>
+                  <button id="memCancelEditBtn" class="sm hidden" onclick="resetMemoryForm()">取消编辑</button>
+                </div>
+                <p class="muted" style="margin-top:0;">
+                  复杂排查完成后后台自动沉淀可复用的库表路由、字段口径与排查路径；每次新对话启动前自动召回注入上下文，也可在此手动维护。
+                </p>
+                <input id="memEditId" type="hidden" />
+                <div class="grid-3" style="margin-bottom:10px;">
+                  <div class="field">
+                    <label>记忆标识 Key（相同 Key 自动覆盖更新）</label>
+                    <input id="memKey" placeholder="例如：refund_order_tables" />
+                  </div>
+                  <div class="field">
+                    <label>分类</label>
+                    <select id="memCategory">
+                      <option value="db_route">数据库路由 (db_route)</option>
+                      <option value="log_route">日志排查 (log_route)</option>
+                      <option value="code_route">代码仓库 (code_route)</option>
+                      <option value="business_rule">业务规则 (business_rule)</option>
+                      <option value="manual">手动备注 (manual)</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label>标签（逗号分隔）</label>
+                    <input id="memTags" placeholder="售后单, 退款, 数据库" />
+                  </div>
+                </div>
+                <div class="field" style="margin-bottom:10px;">
+                  <label>可复用经验内容 *</label>
+                  <textarea id="memContent" rows="4" placeholder="记录可复用的数据源、核心表名、关联字段或排查规则..."></textarea>
+                </div>
+                <button class="primary" onclick="saveAgentMemory()">保存长期记忆</button>
+              </div>
+
+              <div class="card">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:12px;flex-wrap:wrap;">
+                  <h3 style="margin:0;">已沉淀长期记忆</h3>
+                  <div style="display:flex;gap:8px;align-items:center;">
+                    <input id="memSearchInput" placeholder="搜索关键词 / 表名 / 标签..." style="width:220px;" onkeydown="if(event.key==='Enter')loadAgentMemories()" />
+                    <button class="sm" onclick="loadAgentMemories()">搜索 / 刷新</button>
+                  </div>
+                </div>
+                <div id="detailMemoriesList">加载中...</div>
               </div>
             </div>
           </div>
@@ -2242,7 +2293,7 @@ return { total: Number(total.toFixed(2)), currency: 'CNY' };"></textarea>
       document.querySelectorAll(".detail-nav .nav-item").forEach((el) => {
         el.classList.toggle("active", el.dataset.dtab === tab);
       });
-      ["overview", "debug", "prompt", "versions", "sessions", "api", "channels", "observability"].forEach((t) => {
+      ["overview", "debug", "prompt", "versions", "sessions", "api", "channels", "memories", "observability"].forEach((t) => {
         document.getElementById("dtab-" + t).classList.toggle("hidden", t !== tab);
       });
 
@@ -2255,7 +2306,100 @@ return { total: Number(total.toFixed(2)), currency: 'CNY' };"></textarea>
       if (tab === "sessions") loadAgentSessions();
       if (tab === "api") renderApiAccessTab();
       if (tab === "channels") { loadAgentBoundChannels(); loadAgentTriggers(); }
+      if (tab === "memories") loadAgentMemories();
       if (tab === "observability") loadAgentObservability();
+    }
+
+    let agentMemoriesCache = [];
+
+    function resetMemoryForm() {
+      document.getElementById("memEditId").value = "";
+      document.getElementById("memKey").value = "";
+      document.getElementById("memCategory").value = "db_route";
+      document.getElementById("memTags").value = "";
+      document.getElementById("memContent").value = "";
+      document.getElementById("memFormTitle").textContent = "新增 / 更新长期记忆";
+      document.getElementById("memCancelEditBtn").classList.add("hidden");
+    }
+
+    function editAgentMemory(memoryId) {
+      const m = agentMemoriesCache.find((item) => item.id === memoryId);
+      if (!m) return;
+      document.getElementById("memEditId").value = m.id;
+      document.getElementById("memKey").value = m.key || "";
+      document.getElementById("memCategory").value = m.category || "manual";
+      document.getElementById("memTags").value = (m.tags || []).join(", ");
+      document.getElementById("memContent").value = m.content || "";
+      document.getElementById("memFormTitle").textContent = "编辑长期记忆：" + (m.key || m.id);
+      document.getElementById("memCancelEditBtn").classList.remove("hidden");
+      document.getElementById("workspace").scrollTo({ top: 0, behavior: "smooth" });
+    }
+
+    async function loadAgentMemories() {
+      if (!currentAgent) return;
+      const box = document.getElementById("detailMemoriesList");
+      box.innerHTML = '<div class="muted">加载中...</div>';
+      try {
+        const q = (document.getElementById("memSearchInput")?.value || "").trim();
+        const url = "/v1/admin/agents/" + encodeURIComponent(currentAgent.id) + "/memories" + (q ? "?q=" + encodeURIComponent(q) : "");
+        const data = await api(url);
+        const list = data.memories || [];
+        agentMemoriesCache = list;
+        if (!list.length) {
+          box.innerHTML = '<div class="muted">暂无长期记忆。完成复杂排查后会自动沉淀，或点击上方表单手动添加。</div>';
+          return;
+        }
+        box.innerHTML = list.map((m) => {
+          const tagsHtml = (m.tags || []).map((t) => '<span class="badge-tag">' + escapeHtml(t) + '</span>').join("");
+          return '<div class="flat-row" style="align-items:flex-start;">' +
+            '<div style="flex:1;min-width:0;">' +
+              '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:4px;">' +
+                '<strong>' + escapeHtml(m.key || m.id) + '</strong>' +
+                '<span class="badge-tag">' + escapeHtml(m.category || "general") + '</span>' +
+                tagsHtml +
+              '</div>' +
+              '<div style="font-size:13px;color:#334155;white-space:pre-wrap;line-height:1.5;">' + escapeHtml(m.content || "") + '</div>' +
+              '<div class="muted" style="font-size:11px;margin-top:4px;">更新于 ' + fmtDate(m.updatedAt) + '</div>' +
+            '</div>' +
+            '<div style="display:flex;gap:6px;flex-shrink:0;">' +
+              '<button class="sm" data-mid="' + escapeHtml(m.id) + '" onclick="editAgentMemory(this.dataset.mid)">编辑</button>' +
+              '<button class="sm danger" data-mid="' + escapeHtml(m.id) + '" onclick="deleteAgentMemory(this.dataset.mid)">删除</button>' +
+            '</div>' +
+          '</div>';
+        }).join("");
+      } catch (e) {
+        box.innerHTML = '<div style="color:var(--danger)">' + escapeHtml(e.message) + '</div>';
+      }
+    }
+
+    async function saveAgentMemory() {
+      if (!currentAgent) return;
+      const content = document.getElementById("memContent").value.trim();
+      if (!content) return toast("请填写记忆内容", true);
+      const id = document.getElementById("memEditId").value.trim() || undefined;
+      const key = document.getElementById("memKey").value.trim() || undefined;
+      const category = document.getElementById("memCategory").value;
+      const tags = document.getElementById("memTags").value.split(",").map((t) => t.trim()).filter(Boolean);
+      try {
+        await api("/v1/admin/agents/" + encodeURIComponent(currentAgent.id) + "/memories", {
+          method: "POST",
+          body: JSON.stringify({ id, key, category, content, tags }),
+        });
+        toast("长期记忆已保存，下次对话自动生效");
+        resetMemoryForm();
+        loadAgentMemories();
+      } catch (e) { toast(e.message, true); }
+    }
+
+    async function deleteAgentMemory(memoryId) {
+      if (!currentAgent) return;
+      try {
+        await api("/v1/admin/agents/" + encodeURIComponent(currentAgent.id) + "/memories/" + encodeURIComponent(memoryId), {
+          method: "DELETE",
+        });
+        toast("已删除该条记忆");
+        loadAgentMemories();
+      } catch (e) { toast(e.message, true); }
     }
 
     function renderAgentOverview() {
