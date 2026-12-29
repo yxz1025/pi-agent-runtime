@@ -338,6 +338,14 @@ export interface McpServerConfig {
   description?: string;
 }
 
+export interface TriggerDeliveryConfig {
+  type: "none" | "dingtalk_group" | "webhook";
+  channelId?: string;
+  groupId?: string;
+  conversationId?: string;
+  webhookUrl?: string;
+}
+
 export interface TriggerConfig {
   id: string;
   name?: string;
@@ -346,10 +354,18 @@ export interface TriggerConfig {
   enabled: boolean;
   /** Optional cron expression for built-in scheduler. */
   cron?: string;
+  /** IANA timezone for cron evaluation. Default: "Asia/Shanghai". */
+  timezone?: string;
   /** Optional HMAC-SHA256 secret for webhook firing (falls back to global RUNTIME_WEBHOOK_SECRET). */
   webhookSecret?: string;
   /** Reuse a fixed sessionId across fires if set; otherwise create a fresh session per fire. */
   sessionId?: string;
+  /** Where to deliver the completed run result (e.g. DingTalk group or Webhook). */
+  delivery?: TriggerDeliveryConfig;
+  lastFiredAt?: string;
+  lastRunId?: string;
+  lastStatus?: string;
+  lastError?: string;
   agent?: AgentModelConfig;
   contextPolicy?: ContextPolicy;
   promptTemplate: string;

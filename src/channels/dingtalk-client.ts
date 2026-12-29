@@ -306,6 +306,68 @@ export async function sendDingTalkMarkdownReply(
   }
 }
 
+export async function sendDingTalkProactiveMarkdown(opts: {
+  clientId: string;
+  clientSecret: string;
+  conversationId: string;
+  conversationType: "group" | "direct";
+  title: string;
+  text: string;
+}): Promise<void> {
+  const tokenRes = await fetch("https://api.dingtalk.com/v1.0/oauth2/accessToken", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    signal: AbortSignal.timeout(15_000),
+    body: JSON.stringify({
+      appKey: opts.clientId,
+      appSecret: opts.clientSecret,
+    }),
+  });
+  if (!tokenRes.ok) {
+    throw new Error(`获取钉钉 AccessToken 失败 (HTTP ${tokenRes.status})`);
+  }
+  const tokenData = (await tokenRes.json()) as { accessToken?: string };
+  if (!tokenData.accessToken) throw new Error("钉钉 AccessToken 响应无效");
+
+  const chunks = splitMarkdownChunks(opts.text.trim() || "(空结果)");
+  for (let i = 0; i < chunks.length; i++) {
+    const chunkTitle =
+      chunks.length > 1 ? `${opts.title} (${i + 1}/${chunks.length})` : opts.title;
+    const msgParam = JSON.stringify({ title: chunkTitle, text: chunks[i] });
+    const endpoint =
+      opts.conversationType === "group"
+        ? "https://api.dingtalk.com/v1.0/robot/groupMessages/send"
+        : "https://api.dingtalk.com/v1.0/robot/oToMessages/batchSend";
+    const body =
+      opts.conversationType === "group"
+        ? {
+            robotCode: opts.clientId,
+            openConversationId: opts.conversationId,
+            msgKey: "sampleMarkdown",
+            msgParam,
+          }
+        : {
+            robotCode: opts.clientId,
+            userIds: [opts.conversationId],
+            msgKey: "sampleMarkdown",
+            msgParam,
+          };
+    const res = await fetch(endpoint, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-acs-dingtalk-access-token": tokenData.accessToken,
+      },
+      signal: AbortSignal.timeout(15_000),
+      body: JSON.stringify(body),
+    });
+    if (!res.ok) {
+      const errText = await res.text().catch(() => "");
+      throw new Error(`钉钉主动推送失败 (HTTP ${res.status}): ${errText}`);
+    }
+  }
+}
+
 export class DingTalkCardSender {
   private token: { value: string; expires: number } | undefined;
 

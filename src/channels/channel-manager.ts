@@ -15,6 +15,7 @@ import {
   DingTalkCardSender,
   downloadDingTalkImage,
   sendDingTalkMarkdownReply,
+  sendDingTalkProactiveMarkdown,
   type DingTalkIncomingMessage,
   type DingTalkStreamHandle,
 } from "./dingtalk-client.ts";
@@ -120,6 +121,39 @@ export class ChannelManager {
     const state = this.connections.get(channelId);
     if (!state) return { status: "disconnected" };
     return { status: state.status, lastError: state.lastError };
+  }
+
+  async deliverProactiveMarkdown(opts: {
+    channelId: string;
+    groupId?: string;
+    conversationId?: string;
+    title: string;
+    text: string;
+  }): Promise<void> {
+    const channel = await this.store.getChannel(opts.channelId);
+    if (!channel) throw new Error(`消息通道 "${opts.channelId}" 不存在`);
+    let conversationId = opts.conversationId;
+    let conversationType: "group" | "direct" = "group";
+    if (opts.groupId) {
+      const group = await this.store.getChannelGroup(opts.groupId);
+      if (group && group.channelId === channel.id) {
+        conversationId = group.conversationId;
+        conversationType = group.conversationType;
+      }
+    }
+    if (!conversationId) {
+      throw new Error("未指定推送目标群或会话 ID");
+    }
+    if (channel.type === "dingtalk") {
+      await sendDingTalkProactiveMarkdown({
+        clientId: channel.credentials.clientId,
+        clientSecret: channel.credentials.clientSecret,
+        conversationId,
+        conversationType,
+        title: opts.title,
+        text: opts.text,
+      });
+    }
   }
 
   private clearStandby(channelId: string): void {

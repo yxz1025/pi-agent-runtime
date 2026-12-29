@@ -565,6 +565,46 @@ export async function startRuntimeHttpServer(
           return sendJson(res, 201, saved);
         }
       }
+      const adminAgentTriggerItemMatch = pathname.match(
+        /^\/v1\/admin\/agents\/([^/]+)\/triggers\/([^/]+)$/,
+      );
+      if (adminAgentTriggerItemMatch && method === "PUT") {
+        const agentId = decodeURIComponent(adminAgentTriggerItemMatch[1]);
+        const triggerId = decodeURIComponent(adminAgentTriggerItemMatch[2]);
+        const existing = await runtime.triggers.get(triggerId);
+        if (!existing || existing.agentId !== agentId) {
+          return sendError(res, 404, "TRIGGER_NOT_FOUND", `Trigger "${triggerId}" not found.`);
+        }
+        const { data } = await readJsonBody<Partial<TriggerConfig>>(req);
+        const saved = await runtime.triggers.upsert(triggerId, {
+          ...existing,
+          ...data,
+          spaceId: existing.spaceId,
+          agentId: existing.agentId,
+        });
+        return sendJson(res, 200, saved);
+      }
+      const adminAgentTriggerRunMatch = pathname.match(
+        /^\/v1\/admin\/agents\/([^/]+)\/triggers\/([^/]+)\/run$/,
+      );
+      if (adminAgentTriggerRunMatch && method === "POST") {
+        const agentId = decodeURIComponent(adminAgentTriggerRunMatch[1]);
+        const triggerId = decodeURIComponent(adminAgentTriggerRunMatch[2]);
+        const existing = await runtime.triggers.get(triggerId);
+        if (!existing || existing.agentId !== agentId) {
+          return sendError(res, 404, "TRIGGER_NOT_FOUND", `Trigger "${triggerId}" not found.`);
+        }
+        const { data } = await readJsonBody<{
+          payload?: Record<string, unknown>;
+          mode?: RunMode;
+        }>(req);
+        const run = await runtime.triggers.fire(triggerId, {
+          payload: data.payload ?? { manualTest: true, triggeredAt: new Date().toISOString() },
+          mode: data.mode ?? "async",
+          force: true,
+        });
+        return sendJson(res, run.mode === "sync" ? 200 : 202, run);
+      }
 
       // ===== Sessions =====
       if (method === "POST" && pathname === "/v1/sessions") {

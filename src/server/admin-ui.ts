@@ -1234,37 +1234,76 @@ export const ADMIN_UI_HTML = `<!doctype html>
               </div>
 
               <div class="card">
-                <h3>绑定外部触发器（Webhook / Cron）</h3>
-                <div class="grid-2" style="margin-bottom:12px;">
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+                  <h3 id="trgFormTitle" style="margin:0;">定时任务与 Webhook 触发器（默认北京时间）</h3>
+                  <button id="trgFormResetBtn" class="sm hidden" onclick="resetAgentTriggerForm()">取消编辑</button>
+                </div>
+                <div class="grid-3" style="margin-bottom:10px;">
                   <div class="field">
-                    <label>触发器名称</label>
-                    <input id="trgName" placeholder="例如：钉钉告警巡检" />
+                    <label>任务 / 触发器名称 *</label>
+                    <input id="trgName" placeholder="例如：每日 9 点异常日志巡检" />
                   </div>
                   <div class="field">
-                    <label>类型</label>
-                    <select id="trgType">
+                    <label>触发方式</label>
+                    <select id="trgType" onchange="toggleTriggerFormFields()">
+                      <option value="cron">Cron 定时任务（北京时间）</option>
                       <option value="webhook">Webhook 回调触发</option>
-                      <option value="cron">Cron 定时触发</option>
                     </select>
                   </div>
-                  <div class="field">
-                    <label>Cron 表达式（定时类型必填）</label>
-                    <input id="trgCron" placeholder="0 9 * * 1-5" />
+                  <div class="field" id="trgCronWrap">
+                    <label>Cron 表达式（分 时 日 月 周）</label>
+                    <div style="display:flex;gap:6px;">
+                      <input id="trgCron" placeholder="0 9 * * 1-5" style="flex:1;" />
+                      <select style="width:110px;" onchange="if(this.value) document.getElementById('trgCron').value = this.value; this.value='';">
+                        <option value="">常用预设</option>
+                        <option value="0 9 * * *">每天 9:00</option>
+                        <option value="0 9 * * 1-5">工作日 9:00</option>
+                        <option value="0 18 * * 1-5">工作日 18:00</option>
+                        <option value="0 * * * *">每小时整点</option>
+                        <option value="*/30 * * * *">每 30 分钟</option>
+                      </select>
+                    </div>
                   </div>
-                  <div class="field">
+                  <div class="field hidden" id="trgSecretWrap">
                     <label>Webhook Secret（可选）</label>
                     <input id="trgSecret" placeholder="留空则使用全局配置" />
                   </div>
                 </div>
-                <div class="field" style="margin-bottom:12px;">
-                  <label>Prompt 模板（支持 {{payload.xxx}} 变量）</label>
-                  <textarea id="trgPrompt" rows="3" placeholder="请处理以下告警事件：{{payload.message}}"></textarea>
+
+                <div class="grid-2" style="margin-bottom:10px;">
+                  <div class="field">
+                    <label>执行结果自动推送目标</label>
+                    <select id="trgDeliveryType" onchange="toggleTriggerDeliveryFields()">
+                      <option value="none">不推送（仅留存在「可观测」记录）</option>
+                      <option value="dingtalk_group">推送到已绑定的钉钉群 / 会话</option>
+                      <option value="webhook">推送到 Webhook URL（支持钉钉群机器人 Webhook）</option>
+                    </select>
+                  </div>
+                  <div class="field hidden" id="trgDeliveryGroupWrap">
+                    <label>选择推送目标钉钉群</label>
+                    <select id="trgDeliveryGroupSelect"></select>
+                  </div>
+                  <div class="field hidden" id="trgDeliveryWebhookWrap">
+                    <label>推送目标 Webhook URL</label>
+                    <input id="trgDeliveryWebhookUrl" placeholder="https://oapi.dingtalk.com/robot/send?access_token=..." />
+                  </div>
                 </div>
-                <button class="primary" onclick="createAgentTrigger()">+ 绑定触发器</button>
+
+                <div class="field" style="margin-bottom:12px;">
+                  <label>Prompt 执行指令（支持 <code>{{payload.xxx}}</code> 变量）</label>
+                  <textarea id="trgPrompt" rows="3" placeholder="请巡检近 24 小时核心交易与退款异常日志，汇总 TOP 3 根因并给出处理建议。"></textarea>
+                </div>
+                <div style="display:flex;gap:10px;align-items:center;">
+                  <button class="primary" id="trgSubmitBtn" onclick="saveAgentTrigger()">+ 保存任务</button>
+                  <label class="check-item"><input id="trgEnabled" type="checkbox" checked /> 立即启用</label>
+                </div>
               </div>
 
               <div class="card">
-                <h3>已绑定渠道与触发器</h3>
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;">
+                  <h3 style="margin:0;">已配置的定时任务与触发器</h3>
+                  <button class="sm" onclick="loadAgentTriggers()">↻ 刷新</button>
+                </div>
                 <div id="detailTriggersList">加载中...</div>
               </div>
             </div>
@@ -2815,26 +2854,123 @@ print(resp.json()["outputText"])\`;
     }
 
     // ===== Channels / Triggers Tab =====
+    let agentTriggersCache = [];
+    let editingTriggerId = null;
+
+    function toggleTriggerFormFields() {
+      const isCron = document.getElementById("trgType").value === "cron";
+      document.getElementById("trgCronWrap").classList.toggle("hidden", !isCron);
+      document.getElementById("trgSecretWrap").classList.toggle("hidden", isCron);
+    }
+
+    function toggleTriggerDeliveryFields() {
+      const dt = document.getElementById("trgDeliveryType").value;
+      document.getElementById("trgDeliveryGroupWrap").classList.toggle("hidden", dt !== "dingtalk_group");
+      document.getElementById("trgDeliveryWebhookWrap").classList.toggle("hidden", dt !== "webhook");
+      if (dt === "dingtalk_group") populateTriggerDeliveryGroups();
+    }
+
+    async function populateTriggerDeliveryGroups(selectedVal = "") {
+      const sel = document.getElementById("trgDeliveryGroupSelect");
+      if (!sel || !currentAgent) return;
+      const bound = channelsCache.filter((c) => c.boundAgentId === currentAgent.id);
+      if (!bound.length) {
+        sel.innerHTML = '<option value="">请先在上方关联钉钉消息通道</option>';
+        return;
+      }
+      const opts = ['<option value="">选择推送目标群 / 会话...</option>'];
+      for (const ch of bound) {
+        try {
+          const gData = await api("/v1/admin/channels/" + encodeURIComponent(ch.id) + "/groups");
+          for (const g of (gData.groups || [])) {
+            const val = ch.id + "|" + g.id;
+            const label = "[" + ch.name + "] " + (g.alias || g.title) + " (" + (g.conversationType === "group" ? "群聊" : "单聊") + ")";
+            opts.push('<option value="' + escapeHtml(val) + '" ' + (val === selectedVal ? "selected" : "") + '>' + escapeHtml(label) + '</option>');
+          }
+        } catch {}
+      }
+      if (opts.length === 1) {
+        opts[0] = '<option value="">暂无已发现群（请先在钉钉群 @机器人发一条消息）</option>';
+      }
+      sel.innerHTML = opts.join("");
+    }
+
+    function resetAgentTriggerForm() {
+      editingTriggerId = null;
+      document.getElementById("trgFormTitle").textContent = "定时任务与 Webhook 触发器（默认北京时间）";
+      document.getElementById("trgSubmitBtn").textContent = "+ 保存任务";
+      document.getElementById("trgFormResetBtn").classList.add("hidden");
+      document.getElementById("trgName").value = "";
+      document.getElementById("trgType").value = "cron";
+      document.getElementById("trgCron").value = "";
+      document.getElementById("trgSecret").value = "";
+      document.getElementById("trgDeliveryType").value = "none";
+      document.getElementById("trgDeliveryWebhookUrl").value = "";
+      document.getElementById("trgPrompt").value = "";
+      document.getElementById("trgEnabled").checked = true;
+      toggleTriggerFormFields();
+      toggleTriggerDeliveryFields();
+    }
+
+    async function editAgentTrigger(triggerId) {
+      const t = agentTriggersCache.find((x) => x.id === triggerId);
+      if (!t) return;
+      editingTriggerId = t.id;
+      document.getElementById("trgFormTitle").textContent = "编辑定时任务 / 触发器：" + (t.name || t.id);
+      document.getElementById("trgSubmitBtn").textContent = "更新任务";
+      document.getElementById("trgFormResetBtn").classList.remove("hidden");
+      document.getElementById("trgName").value = t.name || "";
+      document.getElementById("trgType").value = t.cron ? "cron" : "webhook";
+      document.getElementById("trgCron").value = t.cron || "";
+      document.getElementById("trgSecret").value = t.webhookSecret || "";
+      document.getElementById("trgPrompt").value = t.promptTemplate || "";
+      document.getElementById("trgEnabled").checked = t.enabled !== false;
+      const dType = t.delivery?.type || "none";
+      document.getElementById("trgDeliveryType").value = dType;
+      document.getElementById("trgDeliveryWebhookUrl").value = t.delivery?.webhookUrl || "";
+      toggleTriggerFormFields();
+      toggleTriggerDeliveryFields();
+      if (dType === "dingtalk_group" && t.delivery?.channelId && t.delivery?.groupId) {
+        await populateTriggerDeliveryGroups(t.delivery.channelId + "|" + t.delivery.groupId);
+      }
+    }
+
     async function loadAgentTriggers() {
       if (!currentAgent) return;
       const el = document.getElementById("detailTriggersList");
       try {
         const data = await api("/v1/admin/agents/" + encodeURIComponent(currentAgent.id) + "/triggers");
         const list = data.triggers || [];
-        if (!list.length) { el.innerHTML = '<div class="muted">暂无绑定的外部渠道或触发器</div>'; return; }
+        agentTriggersCache = list;
+        if (!list.length) { el.innerHTML = '<div class="muted">暂无定时任务或 Webhook 触发器</div>'; return; }
         el.innerHTML = list.map((t) => {
           const fireUrl = window.location.origin + "/v1/triggers/" + encodeURIComponent(t.id) + "/fire";
+          const isCron = Boolean(t.cron);
+          const deliveryLabel = t.delivery?.type === "dingtalk_group"
+            ? "推送钉钉群"
+            : t.delivery?.type === "webhook"
+            ? "推送 Webhook"
+            : "仅记录";
           return \`
-            <div class="flat-row">
-              <div>
-                <strong>\${escapeHtml(t.name || t.id)}</strong>
-                <span class="badge-tag" style="margin-left:6px;">\${escapeHtml(t.type)}</span>
-                \${t.cron ? '<span class="muted mono" style="margin-left:6px;">' + escapeHtml(t.cron) + '</span>' : ''}
-                <div class="muted mono" style="margin-top:4px;">POST \${escapeHtml(fireUrl)}</div>
+            <div class="flat-row" style="align-items:flex-start;">
+              <div style="flex:1;min-width:0;">
+                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+                  <strong>\${escapeHtml(t.name || t.id)}</strong>
+                  <span class="badge-tag">\${isCron ? "Cron 定时" : "Webhook"}</span>
+                  \${t.enabled !== false ? '<span class="badge badge-healthy">启用中</span>' : '<span class="badge badge-stopped">已停用</span>'}
+                  <span class="badge-tag">\${escapeHtml(deliveryLabel)}</span>
+                  \${t.cron ? '<span class="muted mono">' + escapeHtml(t.cron) + ' (' + escapeHtml(t.timezone || "Asia/Shanghai") + ')</span>' : ''}
+                </div>
+                <div class="muted" style="margin-top:4px;">\${escapeHtml((t.promptTemplate || "").slice(0, 120))}</div>
+                \${!isCron ? '<div class="muted mono" style="margin-top:2px;font-size:11.5px;">POST ' + escapeHtml(fireUrl) + '</div>' : ''}
+                \${t.lastFiredAt ? '<div class="muted" style="margin-top:2px;font-size:11.5px;">最近执行：' + fmtDate(t.lastFiredAt) + ' · 状态：' + escapeHtml(t.lastStatus || "-") + (t.lastError ? ' · <span style="color:var(--danger)">' + escapeHtml(t.lastError) + '</span>' : '') + '</div>' : ''}
               </div>
-              <div style="display:flex;gap:8px;">
-                <button class="sm" onclick="copyText('\${escapeHtml(fireUrl)}')">复制地址</button>
-                <button class="sm danger" onclick="deleteAgentTrigger('\${escapeHtml(t.id)}')">删除</button>
+              <div style="display:flex;gap:6px;flex-shrink:0;flex-wrap:wrap;">
+                <button class="sm primary" data-tid="\${escapeHtml(t.id)}" onclick="runAgentTriggerNow(this.dataset.tid)">立即试跑</button>
+                <button class="sm" data-tid="\${escapeHtml(t.id)}" data-en="\${t.enabled !== false ? "1" : "0"}" onclick="toggleAgentTriggerEnabled(this.dataset.tid, this.dataset.en !== '1')">\${t.enabled !== false ? "停用" : "启用"}</button>
+                <button class="sm" data-tid="\${escapeHtml(t.id)}" onclick="editAgentTrigger(this.dataset.tid)">编辑</button>
+                \${!isCron ? '<button class="sm" data-url="' + escapeHtml(fireUrl) + '" onclick="copyText(this.dataset.url)">复制地址</button>' : ''}
+                <button class="sm danger" data-tid="\${escapeHtml(t.id)}" onclick="deleteAgentTrigger(this.dataset.tid)">删除</button>
               </div>
             </div>
           \`;
@@ -2842,27 +2978,76 @@ print(resp.json()["outputText"])\`;
       } catch (e) { el.innerHTML = '<div style="color:var(--danger)">' + escapeHtml(e.message) + '</div>'; }
     }
 
-    async function createAgentTrigger() {
+    async function saveAgentTrigger() {
       if (!currentAgent) return;
       const promptTemplate = document.getElementById("trgPrompt").value.trim();
-      if (!promptTemplate) return toast("请填写 Prompt 模板", true);
+      if (!promptTemplate) return toast("请填写 Prompt 执行指令", true);
+      const isCron = document.getElementById("trgType").value === "cron";
+      const cron = isCron ? document.getElementById("trgCron").value.trim() : undefined;
+      if (isCron && !cron) return toast("定时任务必须填写 Cron 表达式", true);
+
+      const dType = document.getElementById("trgDeliveryType").value;
+      let delivery = { type: "none" };
+      if (dType === "dingtalk_group") {
+        const val = document.getElementById("trgDeliveryGroupSelect").value;
+        if (!val || !val.includes("|")) return toast("请选择要推送的目标钉钉群", true);
+        const [channelId, groupId] = val.split("|");
+        delivery = { type: "dingtalk_group", channelId, groupId };
+      } else if (dType === "webhook") {
+        const webhookUrl = document.getElementById("trgDeliveryWebhookUrl").value.trim();
+        if (!webhookUrl) return toast("请填写推送目标 Webhook URL", true);
+        delivery = { type: "webhook", webhookUrl };
+      }
+
+      const payload = {
+        name: document.getElementById("trgName").value.trim() || undefined,
+        cron,
+        timezone: "Asia/Shanghai",
+        webhookSecret: !isCron ? (document.getElementById("trgSecret").value.trim() || undefined) : undefined,
+        promptTemplate,
+        delivery,
+        enabled: document.getElementById("trgEnabled").checked,
+      };
       try {
-        await api("/v1/admin/agents/" + encodeURIComponent(currentAgent.id) + "/triggers", {
-          method: "POST",
-          body: JSON.stringify({
-            name: document.getElementById("trgName").value.trim() || undefined,
-            type: document.getElementById("trgType").value,
-            cron: document.getElementById("trgCron").value.trim() || undefined,
-            webhookSecret: document.getElementById("trgSecret").value.trim() || undefined,
-            promptTemplate,
-            enabled: true,
-          }),
+        if (editingTriggerId) {
+          await api("/v1/admin/agents/" + encodeURIComponent(currentAgent.id) + "/triggers/" + encodeURIComponent(editingTriggerId), {
+            method: "PUT",
+            body: JSON.stringify(payload),
+          });
+          toast("定时任务 / 触发器已更新");
+        } else {
+          await api("/v1/admin/agents/" + encodeURIComponent(currentAgent.id) + "/triggers", {
+            method: "POST",
+            body: JSON.stringify(payload),
+          });
+          toast("定时任务 / 触发器已保存");
+        }
+        resetAgentTriggerForm();
+        await loadAgentTriggers();
+      } catch (e) { toast(e.message, true); }
+    }
+
+    async function toggleAgentTriggerEnabled(triggerId, nextEnabled) {
+      if (!currentAgent) return;
+      try {
+        await api("/v1/admin/agents/" + encodeURIComponent(currentAgent.id) + "/triggers/" + encodeURIComponent(triggerId), {
+          method: "PUT",
+          body: JSON.stringify({ enabled: nextEnabled }),
         });
-        document.getElementById("trgName").value = "";
-        document.getElementById("trgCron").value = "";
-        document.getElementById("trgPrompt").value = "";
-        toast("触发器已绑定");
-        loadAgentTriggers();
+        toast(nextEnabled ? "已启用任务" : "已停用任务");
+        await loadAgentTriggers();
+      } catch (e) { toast(e.message, true); }
+    }
+
+    async function runAgentTriggerNow(triggerId) {
+      if (!currentAgent) return;
+      try {
+        const run = await api("/v1/admin/agents/" + encodeURIComponent(currentAgent.id) + "/triggers/" + encodeURIComponent(triggerId) + "/run", {
+          method: "POST",
+          body: JSON.stringify({ mode: "async" }),
+        });
+        toast("已触发试跑（Run ID: " + run.id + "），完成后将自动投递并记录在「可观测」中");
+        setTimeout(() => loadAgentTriggers(), 2000);
       } catch (e) { toast(e.message, true); }
     }
 
@@ -2870,6 +3055,7 @@ print(resp.json()["outputText"])\`;
       try {
         await api("/v1/triggers/" + encodeURIComponent(id), { method: "DELETE" });
         toast("已删除触发器");
+        if (editingTriggerId === id) resetAgentTriggerForm();
         loadAgentTriggers();
       } catch (e) { toast(e.message, true); }
     }

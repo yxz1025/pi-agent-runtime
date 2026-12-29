@@ -203,10 +203,15 @@ export class AgentRuntime {
       () => [...this.hostTools.values()],
       this.sandbox,
     );
-    this.triggers = new TriggerRegistry(this.store, (input) =>
-      input.agentId
-        ? this.startAgentRun(input.agentId, input)
-        : this.startRun(input),
+    this.triggers = new TriggerRegistry(
+      this.store,
+      (input) =>
+        input.agentId
+          ? this.startAgentRun(input.agentId, input)
+          : this.startRun(input),
+      (trigger, run) => {
+        void this.watchTriggerRunForDelivery(trigger, run).catch(() => {});
+      },
     );
     this.channels = new ChannelManager(
       this.store,
@@ -1411,6 +1416,103 @@ export class AgentRuntime {
         error: err instanceof Error ? err.message : String(err),
       };
     }
+  }
+
+  private async watchTriggerRunForDelivery(
+    trigger: import("../types.ts").TriggerConfig,
+    run: RunRecord,
+  ): Promise<void> {
+    let unsub: (() => void) | undefined;
+    const finish = async (status: string, outputText?: string, errMsg?: string) => {
+      unsub?.();
+      unsub = undefined;
+      const latest = await this.store.getTrigger(trigger.id);
+      if (latest) {
+        latest.lastRunId = run.id;
+        latest.lastStatus = status;
+        latest.lastError = errMsg;
+        latest.updatedAt = new Date().toISOString();
+        await this.store.saveTrigger(latest).catch(() => {});
+      }
+
+      const delivery = latest?.delivery ?? trigger.delivery;
+      if (!delivery || delivery.type === "none") return;
+
+      const title = trigger.name || `定时任务 ${trigger.id}`;
+      const bodyText =
+        status === "completed"
+          ? outputText || "(执行完成，无文本输出)"
+          : `定时任务「${title}」执行失败：${errMsg || status}`;
+
+      try {
+        if (delivery.type === "dingtalk_group" && delivery.channelId) {
+          await this.channels.deliverProactiveMarkdown({
+            channelId: delivery.channelId,
+            groupId: delivery.groupId,
+            conversationId: delivery.conversationId,
+            title,
+            text: `### ${title}\n\n${bodyText}`,
+          });
+        } else if (delivery.type === "webhook" && delivery.webhookUrl) {
+          const isDingTalkWebhook = delivery.webhookUrl.includes("oapi.dingtalk.com/robot/send");
+          const payload = isDingTalkWebhook
+            ? {
+                msgtype: "markdown",
+                markdown: { title, text: `### ${title}\n\n${bodyText}` },
+              }
+            : {
+                event: `trigger.${status}`,
+                triggerId: trigger.id,
+                triggerName: title,
+                runId: run.id,
+                status,
+                outputText: bodyText,
+                error: errMsg,
+                timestamp: new Date().toISOString(),
+              };
+          await fetch(delivery.webhookUrl, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            signal: AbortSignal.timeout(15_000),
+            body: JSON.stringify(payload),
+          });
+        }
+      } catch (err) {
+        const deliverErr = err instanceof Error ? err.message : String(err);
+        const cur = await this.store.getTrigger(trigger.id);
+        if (cur) {
+          cur.lastError = `推送失败: ${deliverErr}`;
+          cur.updatedAt = new Date().toISOString();
+          await this.store.saveTrigger(cur).catch(() => {});
+        }
+      }
+    };
+
+    if (
+      run.status === "completed" ||
+      run.status === "failed" ||
+      run.status === "cancelled"
+    ) {
+      await finish(run.status, run.outputText, run.error?.message);
+      return;
+    }
+
+    unsub = await this.events.subscribeWithStoreReplay(run.id, (evt) => {
+      if (evt.type === "run.completed") {
+        void finish(
+          "completed",
+          typeof evt.data?.outputText === "string" ? evt.data.outputText : undefined,
+        );
+      } else if (evt.type === "run.failed") {
+        const msg =
+          typeof (evt.data?.error as any)?.message === "string"
+            ? (evt.data.error as any).message
+            : "运行失败";
+        void finish("failed", undefined, msg);
+      } else if (evt.type === "run.cancelled") {
+        void finish("cancelled", undefined, "运行已取消");
+      }
+    });
   }
 }
 

@@ -30,6 +30,7 @@ export class TriggerRegistry {
   constructor(
     private readonly store: StateStore,
     private readonly startRun: (input: StartRunInput) => Promise<RunRecord>,
+    private readonly onFired?: (trigger: TriggerConfig, run: RunRecord) => void,
   ) {}
 
   async list(): Promise<TriggerConfig[]> {
@@ -68,20 +69,21 @@ export class TriggerRegistry {
       idempotencyKey?: string;
       mode?: RunMode;
       callerContext?: CallerContext;
+      force?: boolean;
     } = {},
   ): Promise<RunRecord> {
     const trigger = await this.store.getTrigger(triggerId);
     if (!trigger) {
       throw new Error(`Trigger "${triggerId}" not found.`);
     }
-    if (!trigger.enabled) {
+    if (!trigger.enabled && !opts.force) {
       throw new Error(`Trigger "${triggerId}" is disabled.`);
     }
 
     const payload = opts.payload ?? {};
     const renderedPrompt = renderTemplate(trigger.promptTemplate, payload);
 
-    return this.startRun({
+    const run = await this.startRun({
       sessionId: trigger.sessionId,
       spaceId: trigger.spaceId,
       agentId: trigger.agentId,
@@ -100,7 +102,15 @@ export class TriggerRegistry {
       callerContext: opts.callerContext,
       callbackUrl: trigger.callbackUrl,
       timeoutMs: trigger.timeoutMs,
-      metadata: { triggerId: trigger.id },
+      metadata: { triggerId: trigger.id, triggerName: trigger.name },
     });
+
+    trigger.lastFiredAt = new Date().toISOString();
+    trigger.lastRunId = run.id;
+    trigger.lastStatus = run.status;
+    trigger.updatedAt = trigger.lastFiredAt;
+    await this.store.saveTrigger(trigger).catch(() => {});
+    this.onFired?.(trigger, run);
+    return run;
   }
 }
