@@ -88,6 +88,7 @@ export interface BuiltinToolsContext {
   store?: StateStore;
   artifactStore?: ArtifactStore;
   sandboxEnabled?: boolean;
+  envVars?: Record<string, string>;
   spaceId?: string;
   agentId?: string;
   sessionId?: string;
@@ -132,23 +133,33 @@ export function createBuiltinTools(ctx: BuiltinToolsContext): AgentTool<any>[] {
           body?: unknown;
           timeoutMs?: number;
         };
-        const parsedUrl = assertOutboundUrlAllowed(params.url, {
+        const interpolateEnv = (str: string): string => {
+          if (!ctx.envVars || !str.includes("{{env.")) return str;
+          return str.replace(/\{\{env\.([A-Za-z0-9_.-]+)\}\}/g, (m, key: string) =>
+            ctx.envVars && key in ctx.envVars ? ctx.envVars[key] : m,
+          );
+        };
+        const resolvedUrl = interpolateEnv(params.url);
+        const parsedUrl = assertOutboundUrlAllowed(resolvedUrl, {
           allowedHosts: ctx.httpAllowedHosts,
           allowPrivateNetwork: ctx.allowPrivateNetwork,
         });
         const mergedHeaders: Record<string, string> = {
           ...(ctx.callerContext?.forwardHeaders ?? {}),
-          ...(params.headers ?? {}),
         };
+        for (const [k, v] of Object.entries(params.headers ?? {})) {
+          mergedHeaders[k] = interpolateEnv(String(v));
+        }
         if (ctx.callerContext?.traceId) {
           mergedHeaders["x-trace-id"] = ctx.callerContext.traceId;
         }
         let bodyText: string | undefined;
         if (params.body !== undefined && params.method !== "GET") {
-          bodyText =
+          bodyText = interpolateEnv(
             typeof params.body === "string"
               ? params.body
-              : JSON.stringify(params.body);
+              : JSON.stringify(params.body),
+          );
           if (!Object.keys(mergedHeaders).some((k) => k.toLowerCase() === "content-type")) {
             mergedHeaders["content-type"] = "application/json";
           }

@@ -9,7 +9,19 @@ export interface SandboxToolsContext {
   runId: string;
   sandboxManager: SandboxManager;
   enabledTools: BuiltinToolName[];
+  env?: Record<string, string>;
   onArtifactExported?: (artifact: ArtifactRecord) => void;
+}
+
+function redactSecrets(text: string, env?: Record<string, string>): string {
+  if (!text || !env) return text;
+  let out = text;
+  for (const val of Object.values(env)) {
+    if (val && val.length >= 6 && out.includes(val)) {
+      out = out.split(val).join("***REDACTED***");
+    }
+  }
+  return out;
 }
 
 export function createSandboxTools(ctx: SandboxToolsContext): AgentTool<any>[] {
@@ -42,9 +54,15 @@ export function createSandboxTools(ctx: SandboxToolsContext): AgentTool<any>[] {
         const result = await provider.exec(ctx.sessionId, params.command, {
           cwd: params.cwd,
           timeoutMs: Math.min(params.timeoutMs ?? 60_000, 300_000),
+          env: ctx.env,
         });
+        const safeResult = {
+          ...result,
+          stdout: redactSecrets(result.stdout, ctx.env),
+          stderr: redactSecrets(result.stderr, ctx.env),
+        };
         return {
-          content: [{ type: "text", text: JSON.stringify(result) }],
+          content: [{ type: "text", text: JSON.stringify(safeResult) }],
           details: { exitCode: result.exitCode, timedOut: result.timedOut },
         };
       },

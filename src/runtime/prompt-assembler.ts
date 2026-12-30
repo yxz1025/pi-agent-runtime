@@ -10,6 +10,7 @@ export interface PromptAssemblyInput {
   profile?: AgentProfileOverlay;
   skills: SkillMetadata[];
   memories?: AgentMemoryRecord[];
+  envVarKeys?: string[];
   callerContext?: CallerContext;
 }
 
@@ -74,6 +75,17 @@ export function assembleSystemPrompt(input: PromptAssemblyInput): string {
         "## Long-Term Memory & Distilled Playbooks (优先复用，避免重复摸索)",
         "以下是你过去成功排查后沉淀的可复用经验（库表路由、字段口径、日志/代码路径等）。若当前问题匹配其中条目，请直接按经验执行查询，无需重新全库搜表；若实际查询结果与记忆有出入，以最新实查结果为准并用 `memory_write` 更新该条记忆：",
         ...memLines,
+      ].join("\n"),
+    );
+  }
+
+  if (input.envVarKeys && input.envVarKeys.length > 0) {
+    sections.push(
+      [
+        "## Configured Environment Variables (names only; values injected securely at runtime)",
+        `Available keys: ${input.envVarKeys.map((k) => `\`${k}\``).join(", ")}`,
+        "- In sandbox scripts (`sandbox_exec`), read them directly via `os.environ[\"KEY\"]` or `$KEY`.",
+        "- In `http_request`, reference them via `{{env.KEY}}` inside URL, headers, or body without exposing raw secrets.",
       ].join("\n"),
     );
   }

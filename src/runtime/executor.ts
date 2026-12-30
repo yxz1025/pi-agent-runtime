@@ -593,6 +593,7 @@ export class RunExecutor {
           runId: run.id,
           sandboxManager: this.sandboxManager,
           enabledTools: enabledSandboxTools,
+          env: effectiveSandbox.env,
           onArtifactExported: (art) => {
             exportedArtifacts.push(art);
             exportedSha256s.add(art.sha256);
@@ -614,6 +615,7 @@ export class RunExecutor {
         profile: effectiveAgent.profile,
         skills,
         memories: injectedMemories,
+        envVarKeys: Object.keys(effectiveSandbox.env ?? {}),
         callerContext: input.callerContext,
       });
 
@@ -649,6 +651,7 @@ export class RunExecutor {
         store: this.store,
         artifactStore: this.artifactStore,
         sandboxEnabled: shouldUseSandbox,
+        envVars: effectiveSandbox.env,
         spaceId: session.spaceId,
         agentId: session.agentId,
         sessionId: session.id,
