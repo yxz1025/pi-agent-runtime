@@ -29,6 +29,8 @@ import type {
   UpsertSkillInput,
 } from "../types.ts";
 import { ADMIN_UI_HTML } from "./admin-ui.ts";
+import { parseUploadedAttachment } from "./attachment-parser.ts";
+import { renderSharedChatHtml } from "./chat-ui.ts";
 import {
   extractBearerToken,
   verifyApiKey,
@@ -143,6 +145,214 @@ export async function startRuntimeHttpServer(
     const pathname = url.pathname.replace(/\/+$/, "") || "/";
 
     try {
+      // Shareable Dedicated Agent Web Chat Page: GET /chat/:agentId
+      const chatPageMatch = pathname.match(/^\/chat\/([^/]+)$/);
+      if (method === "GET" && chatPageMatch) {
+        const agentId = decodeURIComponent(chatPageMatch[1]);
+        const html = renderSharedChatHtml(agentId);
+        res.writeHead(200, {
+          "content-type": "text/html; charset=utf-8",
+          "content-length": Buffer.byteLength(html, "utf-8"),
+        });
+        res.end(html);
+        return;
+      }
+
+      // ===== Shareable Agent Chat User APIs (/api/chat/:agentId/*) =====
+      const chatApiMatch = pathname.match(/^\/api\/chat\/([^/]+)(\/.*)?$/);
+      if (chatApiMatch) {
+        const ownerUserId = String(req.headers["x-user-id"] ?? "").trim() || "guest";
+        const agentId = decodeURIComponent(chatApiMatch[1]);
+        const subPath = chatApiMatch[2] || "";
+
+        const agent = await runtime.getAgent(agentId);
+        if (!agent) {
+          return sendError(res, 404, "AGENT_NOT_FOUND", `Agent "${agentId}" 不存在。`);
+        }
+
+        if (method === "GET" && subPath === "/info") {
+          return sendJson(res, 200, {
+            id: agent.id,
+            name: agent.name,
+            description: agent.description ?? "",
+            status: agent.status,
+            modelId: agent.config.modelId,
+          });
+        }
+
+        if (method === "GET" && subPath === "/sessions") {
+          const allSessions = await runtime.listSessions({ agentId, limit: 200 });
+          const mine = allSessions.filter(
+            (s) => s.metadata?.ownerUserId === ownerUserId && s.metadata?.source === "shared_chat",
+          );
+          return sendJson(res, 200, { sessions: mine });
+        }
+
+        const chatSessMsgMatch = subPath.match(/^\/sessions\/([^/]+)\/messages$/);
+        if (method === "GET" && chatSessMsgMatch) {
+          const sessionId = decodeURIComponent(chatSessMsgMatch[1]);
+          const sess = await runtime.getSession(sessionId);
+          if (!sess || sess.agentId !== agentId || sess.metadata?.ownerUserId !== ownerUserId) {
+            return sendError(res, 404, "SESSION_NOT_FOUND", "会话不存在或无权访问。");
+          }
+          const runs = await runtime.listRuns({ sessionId, limit: 100 });
+          const ordered = [...runs].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+          return sendJson(res, 200, { runs: ordered });
+        }
+
+        const chatSessCompactMatch = subPath.match(/^\/sessions\/([^/]+)\/compact$/);
+        if (method === "POST" && chatSessCompactMatch) {
+          const sessionId = decodeURIComponent(chatSessCompactMatch[1]);
+          const sess = await runtime.getSession(sessionId);
+          if (!sess || sess.agentId !== agentId || sess.metadata?.ownerUserId !== ownerUserId) {
+            return sendError(res, 404, "SESSION_NOT_FOUND", "会话不存在或无权访问。");
+          }
+          const { data } = await readJsonBody<{ instructions?: string }>(req);
+          const summary = await runtime.compactSession(sessionId, data.instructions);
+          return sendJson(res, 200, summary);
+        }
+
+        const chatSessDelMatch = subPath.match(/^\/sessions\/([^/]+)$/);
+        if (method === "DELETE" && chatSessDelMatch) {
+          const sessionId = decodeURIComponent(chatSessDelMatch[1]);
+          const sess = await runtime.getSession(sessionId);
+          if (!sess || sess.agentId !== agentId || sess.metadata?.ownerUserId !== ownerUserId) {
+            return sendError(res, 404, "SESSION_NOT_FOUND", "会话不存在或无权访问。");
+          }
+          const deleted = await runtime.deleteSession(sessionId);
+          return sendJson(res, 200, { deleted });
+        }
+
+        const chatRunCancelMatch = subPath.match(/^\/runs\/([^/]+)\/cancel$/);
+        if (method === "POST" && chatRunCancelMatch) {
+          const runId = decodeURIComponent(chatRunCancelMatch[1]);
+          const run = await runtime.getRun(runId);
+          if (!run || run.agentId !== agentId || run.callerContext?.userId !== ownerUserId) {
+            return sendError(res, 404, "RUN_NOT_FOUND", "运行不存在或无权操作。");
+          }
+          const cancelled = await runtime.cancelRun(runId);
+          return sendJson(res, 200, { cancelled });
+        }
+
+        if (method === "POST" && subPath === "/runs") {
+          const { data } = await readJsonBody<{
+            sessionId?: string;
+            prompt?: string;
+            images?: Array<{ data: string; mimeType: string }>;
+            attachments?: Array<{ name: string; content?: string; contentBase64?: string }>;
+          }>(req);
+          const rawPrompt = (data.prompt ?? "").replace(/\u0000/g, "").trim();
+          const images = Array.isArray(data.images)
+            ? data.images
+                .filter((img) => img && typeof img.data === "string" && typeof img.mimeType === "string")
+                .slice(0, 6)
+            : [];
+          const rawAttachments = Array.isArray(data.attachments)
+            ? data.attachments
+                .filter(
+                  (a) =>
+                    a &&
+                    typeof a.name === "string" &&
+                    (typeof a.content === "string" || typeof a.contentBase64 === "string"),
+                )
+                .slice(0, 6)
+            : [];
+          if (!rawPrompt && images.length === 0 && rawAttachments.length === 0) {
+            return sendError(res, 400, "INVALID_INPUT", "请输入问题或上传附件。");
+          }
+
+          let targetSessionId = data.sessionId?.trim() || undefined;
+          if (targetSessionId) {
+            const existingSess = await runtime.getSession(targetSessionId);
+            if (
+              !existingSess ||
+              existingSess.agentId !== agentId ||
+              existingSess.metadata?.ownerUserId !== ownerUserId
+            ) {
+              return sendError(res, 403, "FORBIDDEN", "无权访问该会话。");
+            }
+          } else {
+            const titleText = (rawPrompt || rawAttachments[0]?.name || "图片分析").slice(0, 32);
+            const created = await runtime.createSession({
+              spaceId: agent.spaceId,
+              agentId: agent.id,
+              agentVersion: agent.activeVersion,
+              metadata: {
+                source: "shared_chat",
+                ownerUserId,
+                title: titleText,
+              },
+            });
+            targetSessionId = created.id;
+          }
+
+          const parsedAttachments = rawAttachments.map((a) => {
+            try {
+              return parseUploadedAttachment(a);
+            } catch (err) {
+              return {
+                name: a.name.replace(/\u0000/g, ""),
+                extractedText: `（解析附件 ${a.name} 失败：${err instanceof Error ? err.message : String(err)}）`,
+              };
+            }
+          });
+
+          // If sandbox is enabled on this Agent, also save uploaded binary files to /workspace/uploads/<name>
+          if (agent.config.resources.sandboxEnabled && runtime.sandbox.provider) {
+            for (const pa of parsedAttachments) {
+              if (!pa.rawBuffer) continue;
+              const safeFile = pa.name.replace(/[^a-zA-Z0-9._\u4e00-\u9fa5-]/g, "_").slice(0, 120);
+              try {
+                await runtime.sandbox.provider.ensureSandbox(targetSessionId, {
+                  enabled: true,
+                  network: agent.config.resources.networkPolicy,
+                });
+                await runtime.sandbox.provider.writeFile(
+                  targetSessionId,
+                  `/workspace/uploads/${safeFile}`,
+                  pa.rawBuffer,
+                );
+              } catch {
+                // Best-effort sandbox staging; extracted text is still injected into prompt
+              }
+            }
+          }
+
+          let fullPrompt = rawPrompt || "请分析我上传的附件内容。";
+          if (parsedAttachments.length > 0) {
+            const attBlocks = parsedAttachments.map((a) => {
+              const safeContent = a.extractedText.slice(0, 50_000);
+              return `\n\n--- 附件文件: ${a.name} ---\n${safeContent}\n--- 附件结束 ---`;
+            });
+            fullPrompt += attBlocks.join("");
+          }
+
+          const run = await runtime.startAgentRun(agentId, {
+            sessionId: targetSessionId,
+            mode: "stream",
+            input: {
+              prompt: fullPrompt,
+              ...(images.length > 0 ? { images } : {}),
+            },
+            callerContext: {
+              userId: ownerUserId,
+            },
+            metadata: {
+              source: "shared_chat",
+              displayPrompt: rawPrompt,
+              attachmentNames: [
+                ...parsedAttachments.map((a) => a.name),
+                ...images.map((_, idx) => `图片${idx + 1}`),
+              ],
+            },
+          });
+          return streamRunEvents(res, runtime, run.id);
+        }
+
+        return sendError(res, 404, "NOT_FOUND", "Unsupported chat endpoint.");
+      }
+
+
       // Lightweight Admin Web UI (GET / and GET /admin)
       if (
         method === "GET" &&

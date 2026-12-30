@@ -1060,6 +1060,8 @@ export const ADMIN_UI_HTML = `<!doctype html>
             <span class="badge-tag">托管 Harness 创建</span>
           </div>
           <div style="display:flex;gap:8px;">
+            <button onclick="copyAgentShareLink()" title="复制该 Agent 的专属网页版对话链接，发给同事登录后即可直接使用">🔗 分享对话链接</button>
+            <button onclick="openAgentShareChat()" title="在新标签页打开该 Agent 的专属网页版对话窗口">↗ 打开对话页</button>
             <button class="primary" onclick="openAgentModal(currentAgent)">编辑配置</button>
             <button class="danger" onclick="deleteCurrentAgent()">删除</button>
           </div>
@@ -2298,6 +2300,24 @@ return { total: Number(total.toFixed(2)), currency: 'CNY' };"></textarea>
         renderAgentOverview();
         toast("已切换生效版本至 " + version);
       } catch (e) { toast(e.message, true); }
+    }
+
+    function getAgentShareUrl() {
+      if (!currentAgent) return "";
+      return window.location.origin + "/chat/" + encodeURIComponent(currentAgent.id);
+    }
+
+    function copyAgentShareLink() {
+      const url = getAgentShareUrl();
+      if (!url) return;
+      copyText(url);
+      toast("已复制专属对话链接：" + url);
+    }
+
+    function openAgentShareChat() {
+      const url = getAgentShareUrl();
+      if (!url) return;
+      window.open(url, "_blank", "noopener,noreferrer");
     }
 
     function switchDetailTab(tab) {
