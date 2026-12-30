@@ -3492,6 +3492,57 @@ print(resp.json()["outputText"])\`;
         const decoder = new TextDecoder();
         let buffer = "";
         let accText = "";
+        const renderedWidgetIds = new Set();
+
+        const appendWidgetCard = (widget) => {
+          if (!widget || !widget.code) return;
+          const wid = widget.id || ("wdg_" + renderedWidgetIds.size);
+          if (renderedWidgetIds.has(wid)) return;
+          renderedWidgetIds.add(wid);
+
+          const wrap = document.createElement("div");
+          wrap.style.cssText = "border:1px solid var(--border);border-radius:12px;background:#fff;margin:8px 0;overflow:hidden;box-shadow:0 2px 8px rgba(15,23,42,0.04);";
+
+          const head = document.createElement("div");
+          head.style.cssText = "display:flex;justify-content:space-between;align-items:center;padding:8px 12px;background:#f8fafc;border-bottom:1px solid var(--border);font-size:12px;";
+          head.innerHTML =
+            '<span><strong>📊 ' + escapeHtml(widget.title || "可视化图表") + '</strong> <span class="badge-tag" style="margin-left:6px;">' + escapeHtml(widget.module || "chart") + '</span></span>' +
+            '<span class="muted">' + escapeHtml(widget.renderMode || "html") + '</span>';
+
+          const iframe = document.createElement("iframe");
+          iframe.setAttribute("sandbox", "allow-scripts");
+          iframe.style.cssText = "width:100%;border:none;display:block;min-height:220px;height:360px;background:#fff;";
+          const srcDoc =
+            '<!doctype html><html><head><meta charset="utf-8"><style>' +
+            ':root{--bg:#ffffff;--surface:#f8fafc;--text:#0f172a;--muted:#64748b;--border:#e2e8f0;--accent:#2563eb;--success:#059669;--warn:#d97706;--danger:#dc2626;}' +
+            '*{box-sizing:border-box;}body{margin:0;padding:14px;background:var(--bg);color:var(--text);font-family:-apple-system,BlinkMacSystemFont,"PingFang SC","Segoe UI",sans-serif;font-size:13px;line-height:1.5;}' +
+            'svg{max-width:100%;height:auto;display:block;margin:0 auto;}' +
+            '</style></head><body>' +
+            String(widget.code) +
+            '<script>function _r(){try{var h=Math.max(document.body.scrollHeight,document.documentElement.scrollHeight);parent.postMessage({type:"ar-widget-height",id:' +
+            JSON.stringify(wid) +
+            ',height:h},"*");}catch(e){}}window.addEventListener("load",_r);setTimeout(_r,120);setTimeout(_r,500);</' +
+            'script></body></html>';
+          iframe.dataset.wid = wid;
+          iframe.srcdoc = srcDoc;
+
+          wrap.appendChild(head);
+          wrap.appendChild(iframe);
+          box.appendChild(wrap);
+          box.scrollTop = box.scrollHeight;
+        };
+
+        if (!window._arWidgetResizeBound) {
+          window._arWidgetResizeBound = true;
+          window.addEventListener("message", (ev) => {
+            if (ev?.data?.type === "ar-widget-height" && ev.data.id) {
+              const h = Math.min(900, Math.max(180, Number(ev.data.height) + 16));
+              document.querySelectorAll('iframe[data-wid]').forEach((f) => {
+                if (f.dataset.wid === ev.data.id) f.style.height = h + "px";
+              });
+            }
+          });
+        }
 
         while (true) {
           const { done, value } = await reader.read();
@@ -3539,6 +3590,8 @@ print(resp.json()["outputText"])\`;
                   '<span class="tool-step-meta">' + sec + '</span>';
                 updateTraceSummary(false);
               }
+            } else if (evt.type === "widget.created" && evt.data?.widget) {
+              appendWidgetCard(evt.data.widget);
             } else if (evt.type === "context.compacting") {
               appendDebugMsg("system", "触发自动上下文压缩...");
             } else if (evt.type === "run.completed") {
@@ -3547,6 +3600,9 @@ print(resp.json()["outputText"])\`;
               if (finalMd) {
                 assistantDiv.classList.remove("hidden");
                 assistantDiv.innerHTML = renderMarkdown(finalMd);
+              }
+              if (Array.isArray(evt.data?.widgets)) {
+                evt.data.widgets.forEach((w) => appendWidgetCard(w));
               }
               setDebugBusy(false, "已完成");
               inspectDebugContext();
@@ -3781,8 +3837,9 @@ print(resp.json()["outputText"])\`;
         { id: "http_request", label: "http_request (HTTP请求)" },
         { id: "read_skill", label: "read_skill (读取Skill)" },
         { id: "dispatch_webhook", label: "dispatch_webhook (触发Webhook)" },
+        { id: "show_widget", label: "show_widget (可视化图表/架构图 · 按需勾选)", optIn: true },
       ];
-      const defaultBuiltins = BUILTIN_TOOL_CATALOG.map((b) => b.id);
+      const defaultBuiltins = BUILTIN_TOOL_CATALOG.filter((b) => !b.optIn).map((b) => b.id);
       const selectedBuiltins = new Set(cfg.builtinTools && cfg.builtinTools.length ? cfg.builtinTools : defaultBuiltins);
       document.getElementById("agBuiltinsPicker").innerHTML = BUILTIN_TOOL_CATALOG
         .map((b) => '<label class="check-item"><input type="checkbox" value="' + escapeHtml(b.id) + '" ' + (selectedBuiltins.has(b.id) ? "checked" : "") + ' /> ' + escapeHtml(b.label) + '</label>')

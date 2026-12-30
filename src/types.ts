@@ -137,6 +137,7 @@ export type BuiltinToolName =
   | "memory_recall"
   | "consult_agent"
   | "subagent"
+  | "show_widget"
   | "sandbox_exec"
   | "sandbox_read_file"
   | "sandbox_write_file"
@@ -260,6 +261,17 @@ export interface RunMetrics {
   durationMs?: number;
 }
 
+export type WidgetModule = "diagram" | "chart" | "interactive" | "mockup" | "art";
+
+export interface WidgetRecord {
+  id: string;
+  title: string;
+  module: WidgetModule;
+  renderMode: "svg" | "html";
+  code: string;
+  createdAt: string;
+}
+
 export interface RunRecord {
   id: string;
   sessionId: string;
@@ -274,6 +286,7 @@ export interface RunRecord {
   outputData?: unknown;
   outputSchema?: Record<string, unknown>;
   artifacts?: ArtifactRecord[];
+  widgets?: WidgetRecord[];
   error?: { code: string; message: string };
   workerId?: string;
   leaseExpiresAt?: string;
@@ -411,6 +424,7 @@ export interface RuntimeEvent {
     | "message.end"
     | "tool.start"
     | "tool.end"
+    | "widget.created"
     | "approval.required"
     | "external.waiting"
     | "run.completed"

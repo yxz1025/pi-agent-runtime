@@ -5,9 +5,10 @@ import { Type } from "typebox";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
 import type { ArtifactStore } from "../artifacts/artifact-store.ts";
 import type { StateStore } from "../store/store.ts";
-import type { BuiltinToolName, CallerContext } from "../types.ts";
+import type { BuiltinToolName, CallerContext, WidgetRecord } from "../types.ts";
 import type { SkillRegistry } from "../skills/skill-registry.ts";
 import { assertOutboundUrlAllowed } from "./ssrf-guard.ts";
+import { createWidgetTools } from "./widget-tools.ts";
 
 function decodeHtmlEntities(input: string): string {
   return input
@@ -96,6 +97,7 @@ export interface BuiltinToolsContext {
   listPeerAgents?: () => Promise<Array<{ id: string; name: string; description: string }>>;
   consultAgent?: (targetIdOrName: string, question: string) => Promise<{ agentName: string; answer: string }>;
   runSubagent?: (task: string, systemPrompt?: string) => Promise<{ output: string }>;
+  onWidgetCreated?: (widget: WidgetRecord) => void;
 }
 
 export function createBuiltinTools(ctx: BuiltinToolsContext): AgentTool<any>[] {
@@ -716,6 +718,10 @@ export function createBuiltinTools(ctx: BuiltinToolsContext): AgentTool<any>[] {
         };
       },
     });
+  }
+
+  if (enabled.has("show_widget")) {
+    tools.push(...createWidgetTools(ctx.onWidgetCreated));
   }
 
   return tools;

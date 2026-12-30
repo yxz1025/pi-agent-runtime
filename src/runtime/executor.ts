@@ -26,6 +26,7 @@ import type {
   RunRecord,
   SessionRecord,
   StartRunInput,
+  WidgetRecord,
 } from "../types.ts";
 import {
   distillRunMemories,
@@ -569,6 +570,7 @@ export class RunExecutor {
 
       const exportedArtifacts: ArtifactRecord[] = [];
       const exportedSha256s = new Set<string>();
+      const createdWidgets: WidgetRecord[] = [];
 
       let sandboxTools: AgentTool<any>[] = [];
       if (shouldUseSandbox && this.sandboxManager) {
@@ -737,6 +739,10 @@ export class RunExecutor {
             throw new Error(subRun.error?.message || "子 Agent 执行失败");
           }
           return { output: subRun.outputText || "(无回复内容)" };
+        },
+        onWidgetCreated: (widget) => {
+          createdWidgets.push(widget);
+          this.eventBus.emit(run.id, session.id, "widget.created", { widget });
         },
       });
 
@@ -1032,6 +1038,9 @@ export class RunExecutor {
       if (exportedArtifacts.length > 0) {
         run.artifacts = exportedArtifacts;
       }
+      if (createdWidgets.length > 0) {
+        run.widgets = createdWidgets;
+      }
 
       const messages = managedSession.session.agent.state.messages ?? [];
       run.outputText = extractAssistantText(messages);
@@ -1046,6 +1055,8 @@ export class RunExecutor {
 
       this.eventBus.emit(run.id, session.id, "run.completed", {
         outputText: run.outputText,
+        outputData: run.outputData,
+        widgets: run.widgets,
         metrics: run.metrics,
       });
       await this.notifyCallback(run);
