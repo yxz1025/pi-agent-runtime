@@ -1338,8 +1338,19 @@ export const ADMIN_UI_HTML = `<!doctype html>
               </div>
             </div>
 
-            <!-- Subtab 9: Long-Term Memories -->
+            <!-- Subtab 9: Long-Term Memories & Evolved Skill Candidates -->
             <div id="dtab-memories" class="hidden">
+              <div class="card">
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+                  <h3 style="margin:0;">🧩 待审核专属 Skill 候选（仅当前 Agent 生效）</h3>
+                  <button class="sm" onclick="loadAgentSkillCandidates()">↻ 刷新候选</button>
+                </div>
+                <p class="muted" style="margin-top:0;">
+                  同一正向排查经验在 ≥ 2 个不同会话中被实查确认时自动聚合生成 Skill 候选（也可对下方任意记忆手动点击「升级为 Skill」）。审核通过后自动落为当前 Agent 专属 <code>SKILL.md</code> 并热生效，不影响其他 Agent。
+                </p>
+                <div id="detailSkillCandidatesList">加载中...</div>
+              </div>
+
               <div class="card">
                 <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
                   <h3 id="memFormTitle" style="margin:0;">新增 / 更新长期记忆</h3>
@@ -2306,11 +2317,97 @@ return { total: Number(total.toFixed(2)), currency: 'CNY' };"></textarea>
       if (tab === "sessions") loadAgentSessions();
       if (tab === "api") renderApiAccessTab();
       if (tab === "channels") { loadAgentBoundChannels(); loadAgentTriggers(); }
-      if (tab === "memories") loadAgentMemories();
+      if (tab === "memories") { loadAgentSkillCandidates(); loadAgentMemories(); }
       if (tab === "observability") loadAgentObservability();
     }
 
     let agentMemoriesCache = [];
+    let agentCandidatesCache = [];
+
+    async function loadAgentSkillCandidates() {
+      if (!currentAgent) return;
+      const box = document.getElementById("detailSkillCandidatesList");
+      if (!box) return;
+      box.innerHTML = '<div class="muted">加载中...</div>';
+      try {
+        const data = await api("/v1/admin/agents/" + encodeURIComponent(currentAgent.id) + "/skill-candidates");
+        const list = data.candidates || [];
+        agentCandidatesCache = list;
+        if (!list.length) {
+          box.innerHTML = '<div class="muted">暂无待审核 Skill 候选。当同类型正向排查跨会话命中 ≥ 2 次时会自动生成，或点击下方记忆的「升级为 Skill」。</div>';
+          return;
+        }
+        box.innerHTML = list.map((item) => {
+          const c = item.candidate || {};
+          const st = c.status || "pending";
+          const stBadge = st === "approved"
+            ? '<span class="badge-tag">✓ 已转正并绑定当前 Agent</span>'
+            : st === "dismissed"
+              ? '<span class="badge-tag">已忽略</span>'
+              : '<span class="badge-tag">⏳ 待审核</span>';
+          const sessCount = Array.isArray(c.sourceSessionIds) ? c.sourceSessionIds.length : (c.hitCount || 1);
+          const actions = st === "pending"
+            ? '<button class="sm primary" data-cid="' + escapeHtml(item.id) + '" onclick="approveSkillCandidate(this.dataset.cid)">审核通过并生效</button>' +
+              '<button class="sm" data-cid="' + escapeHtml(item.id) + '" onclick="dismissSkillCandidate(this.dataset.cid)">忽略</button>'
+            : '';
+          return '<div class="flat-row" style="align-items:flex-start;flex-direction:column;gap:8px;">' +
+            '<div style="display:flex;justify-content:space-between;align-items:center;width:100%;gap:8px;flex-wrap:wrap;">' +
+              '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">' +
+                '<strong>' + escapeHtml(c.name || item.key || item.id) + '</strong>' +
+                stBadge +
+                '<span class="badge-tag">' + (c.trigger === "auto" ? "跨会话自动聚合" : "手动升级") + ' · ' + sessCount + ' 会话命中</span>' +
+              '</div>' +
+              '<div style="display:flex;gap:6px;">' + actions + '</div>' +
+            '</div>' +
+            '<div class="muted" style="font-size:12px;">' + escapeHtml(c.description || "") + '</div>' +
+            '<details style="width:100%;"><summary style="cursor:pointer;font-size:12px;color:#475569;">查看 / 预览 SKILL.md 正文</summary>' +
+              '<pre style="margin:6px 0 0;padding:10px;background:#f8fafc;border:1px solid var(--border);border-radius:8px;font-size:12px;white-space:pre-wrap;max-height:240px;overflow:auto;">' + escapeHtml(c.body || "") + '</pre>' +
+            '</details>' +
+          '</div>';
+        }).join("");
+      } catch (e) {
+        box.innerHTML = '<div style="color:var(--danger)">' + escapeHtml(e.message) + '</div>';
+      }
+    }
+
+    async function approveSkillCandidate(candidateId) {
+      if (!currentAgent) return;
+      try {
+        const res = await api("/v1/admin/agents/" + encodeURIComponent(currentAgent.id) + "/skill-candidates/" + encodeURIComponent(candidateId) + "/approve", {
+          method: "POST",
+          body: JSON.stringify({}),
+        });
+        toast("已审核通过并自动绑定到当前 Agent：" + (res.skill?.name || "") + "（立即生效）");
+        await refreshCurrentAgent();
+        await loadAgentSkillCandidates();
+        await loadSkills();
+      } catch (e) { toast("审核失败：" + e.message, true); }
+    }
+
+    async function dismissSkillCandidate(candidateId) {
+      if (!currentAgent) return;
+      try {
+        await api("/v1/admin/agents/" + encodeURIComponent(currentAgent.id) + "/skill-candidates/" + encodeURIComponent(candidateId) + "/dismiss", {
+          method: "POST",
+          body: JSON.stringify({}),
+        });
+        toast("已忽略该候选（后续不会重复生成）");
+        loadAgentSkillCandidates();
+      } catch (e) { toast(e.message, true); }
+    }
+
+    async function promoteMemoryToSkill(memoryId) {
+      if (!currentAgent) return;
+      try {
+        await api("/v1/admin/agents/" + encodeURIComponent(currentAgent.id) + "/memories/" + encodeURIComponent(memoryId) + "/promote", {
+          method: "POST",
+          body: JSON.stringify({}),
+        });
+        toast("已生成专属 Skill 候选，请在上方审核通过生效");
+        loadAgentSkillCandidates();
+        document.getElementById("workspace").scrollTo({ top: 0, behavior: "smooth" });
+      } catch (e) { toast(e.message, true); }
+    }
 
     function resetMemoryForm() {
       document.getElementById("memEditId").value = "";
@@ -2359,9 +2456,10 @@ return { total: Number(total.toFixed(2)), currency: 'CNY' };"></textarea>
                 tagsHtml +
               '</div>' +
               '<div style="font-size:13px;color:#334155;white-space:pre-wrap;line-height:1.5;">' + escapeHtml(m.content || "") + '</div>' +
-              '<div class="muted" style="font-size:11px;margin-top:4px;">更新于 ' + fmtDate(m.updatedAt) + '</div>' +
+              '<div class="muted" style="font-size:11px;margin-top:4px;">更新于 ' + fmtDate(m.updatedAt) + (m.hitCount ? ' · 已命中 ' + m.hitCount + ' 次' : '') + '</div>' +
             '</div>' +
             '<div style="display:flex;gap:6px;flex-shrink:0;">' +
+              '<button class="sm" data-mid="' + escapeHtml(m.id) + '" onclick="promoteMemoryToSkill(this.dataset.mid)">升级为 Skill</button>' +
               '<button class="sm" data-mid="' + escapeHtml(m.id) + '" onclick="editAgentMemory(this.dataset.mid)">编辑</button>' +
               '<button class="sm danger" data-mid="' + escapeHtml(m.id) + '" onclick="deleteAgentMemory(this.dataset.mid)">删除</button>' +
             '</div>' +
@@ -3823,8 +3921,9 @@ print(resp.json()["outputText"])\`;
       document.getElementById("agChangeNote").value = "";
 
       const selectedSkills = new Set(cfg.skillNames || []);
-      document.getElementById("agSkillsPicker").innerHTML = skillsCache.length
-        ? skillsCache.map((s) => '<label class="check-item"><input type="checkbox" value="' + escapeHtml(s.name) + '" ' + (selectedSkills.has(s.name) ? "checked" : "") + ' /> ' + escapeHtml(s.name) + '</label>').join("")
+      const visibleInstalledSkills = skillsCache.filter((s) => !s.ownerAgentId || (editingAgentId && s.ownerAgentId === editingAgentId));
+      document.getElementById("agSkillsPicker").innerHTML = visibleInstalledSkills.length
+        ? visibleInstalledSkills.map((s) => '<label class="check-item"><input type="checkbox" value="' + escapeHtml(s.name) + '" ' + (selectedSkills.has(s.name) ? "checked" : "") + ' /> ' + escapeHtml(s.name) + '</label>').join("")
         : '<span class="muted">暂无可用 Skill，请先在「Skill 管理」中安装</span>';
 
       const BUILTIN_TOOL_CATALOG = [

@@ -6,6 +6,7 @@ import type {
   AgentModelConfig,
   ModelSettings,
   RunRecord,
+  SkillCandidateDraft,
   ToolAuditEntry,
 } from "../types.ts";
 import { getBuiltinModelPreset } from "./model-presets.ts";
@@ -16,17 +17,26 @@ const IGNORED_TOOLS_FOR_DISTILL = new Set([
   "memory_write",
 ]);
 
+export const SKILL_CANDIDATE_CATEGORY = "skill_candidate";
+
+function sanitizeSkillSlug(raw: string): string {
+  const cleaned = raw
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 60);
+  return cleaned || `evolved-skill-${Date.now().toString(36)}`;
+}
+
 function extractSearchTokens(text: string): string[] {
   const lower = text.toLowerCase();
   const tokens = new Set<string>();
-  // English / alphanumeric tokens (including prefixes like "sh", "wx", table names)
   for (const m of lower.matchAll(/[a-z0-9_]{2,}/g)) {
     tokens.add(m[0]);
-    // Also add 2-char letter prefix for order numbers like SH261225... -> "sh"
     const prefixMatch = m[0].match(/^([a-z]{2,4})\d{4,}$/);
     if (prefixMatch) tokens.add(prefixMatch[1]);
   }
-  // Chinese 2-char bigrams for semantic matching
   const cjk = lower.replace(/[^\u4e00-\u9fa5]/g, "");
   for (let i = 0; i < cjk.length - 1; i++) {
     tokens.add(cjk.slice(i, i + 2));
@@ -36,7 +46,7 @@ function extractSearchTokens(text: string): string[] {
 
 /**
  * Ranks an Agent's long-term memories by relevance to the current user prompt
- * (with recency tie-breaking) and trims to a safe character budget.
+ * (excluding pending/dismissed skill candidates) and trims to a safe character budget.
  */
 export function selectRelevantMemories(
   memories: AgentMemoryRecord[],
@@ -44,10 +54,13 @@ export function selectRelevantMemories(
   maxItems = 15,
   maxChars = 4000,
 ): AgentMemoryRecord[] {
-  if (!memories.length) return [];
+  const activeMemories = memories.filter(
+    (m) => m.category !== SKILL_CANDIDATE_CATEGORY,
+  );
+  if (!activeMemories.length) return [];
   const tokens = extractSearchTokens(userPrompt);
 
-  const scored = memories.map((mem, idx) => {
+  const scored = activeMemories.map((mem, idx) => {
     const haystack = [
       mem.key ?? "",
       mem.category ?? "",
@@ -62,7 +75,6 @@ export function selectRelevantMemories(
         score += tok.length >= 3 ? 2 : 1;
       }
     }
-    // Slight recency preference (listAgentMemories is already ordered by updated_at DESC)
     return { mem, score, idx };
   });
 
@@ -132,7 +144,6 @@ function compactToolTrace(audit: ToolAuditEntry[]): string {
   const meaningful = audit.filter(
     (e) => !e.isError && !IGNORED_TOOLS_FOR_DISTILL.has(e.toolName.toLowerCase()),
   );
-  // Prefer the last 25 meaningful calls (where actual hits usually happen)
   const slice = meaningful.slice(-25);
   return slice
     .map((e, i) => {
@@ -165,6 +176,23 @@ function extractJsonObject(text: string): Record<string, unknown> | null {
   }
 }
 
+/**
+ * Positive-evidence heuristic guard: rejects negative/speculative memory contents
+ * such as "not found", "lookup failure", or "guess/assume".
+ */
+function looksLikeNegativeOrSpeculativeMemory(key: string, content: string): boolean {
+  const combined = `${key} ${content}`.toLowerCase();
+  if (/(not_found|lookup_failure|table_absence|missing_table)/i.test(key)) {
+    return true;
+  }
+  const negativePatterns = [
+    /查无此|未查到任何|没有查到|无命中记录|尚无法确认|证据不足|无法确认原因/,
+    /推测可能|猜测在|可能位于|待确认表名|未找到对应表/,
+    /sql\s*解析失败|工具检索失败|连接超时/,
+  ];
+  return negativePatterns.some((re) => re.test(combined));
+}
+
 export interface DistillRunMemoryOptions {
   config: RuntimeConfig;
   store: StateStore;
@@ -176,10 +204,10 @@ export interface DistillRunMemoryOptions {
 }
 
 /**
- * Post-run asynchronous memory distillation.
- * After a complex, multi-tool run succeeds, extracts reusable domain patterns
- * (DB/table/column routes, log sources, code repo paths, business rules)
- * and persists them into ar_agent_memories so subsequent runs skip blind exploration.
+ * Post-run asynchronous memory distillation + cross-session Skill Candidate promotion.
+ * 1. Hard positive-evidence gate: ONLY distills verified, real data/code/log hits (never misses/guesses).
+ * 2. Cross-session recurrence (>= 2 distinct sessions on the same pattern) automatically synthesizes
+ *    a pending Skill Candidate scoped to this Agent for human approval.
  */
 export async function distillRunMemories(
   opts: DistillRunMemoryOptions,
@@ -188,10 +216,14 @@ export async function distillRunMemories(
   const outputText = (run.outputText ?? "").trim();
   if (outputText.length < 40) return 0;
 
+  // Hard pre-filter: if the final answer itself states evidence is insufficient / not found, skip distillation
+  if (/^(>?\s*\*?\*?结论\*?\*?[:：]?\s*)?(目前尚无法确认|未查到|未找到|证据不足|无法确认)/m.test(outputText)) {
+    return 0;
+  }
+
   const meaningfulSuccessTools = (run.toolAudit ?? []).filter(
     (e) => !e.isError && !IGNORED_TOOLS_FOR_DISTILL.has(e.toolName.toLowerCase()),
   );
-  // Trigger only when real multi-step investigation happened
   if (meaningfulSuccessTools.length < 2 && (run.toolAudit?.length ?? 0) < 4) {
     return 0;
   }
@@ -201,10 +233,21 @@ export async function distillRunMemories(
     return 0;
   }
 
-  const existing = await store.listAgentMemories({ agentId, limit: 30 });
-  const existingSummary = existing.length
-    ? existing
-        .map((m) => `- key="${m.key ?? m.id}" [${m.category ?? "general"}]: ${m.content.slice(0, 160)}`)
+  const allExisting = await store.listAgentMemories({ agentId, limit: 60 });
+  const existingFacts = allExisting.filter(
+    (m) => m.category !== SKILL_CANDIDATE_CATEGORY,
+  );
+  const existingCandidates = allExisting.filter(
+    (m) => m.category === SKILL_CANDIDATE_CATEGORY,
+  );
+
+  const existingSummary = existingFacts.length
+    ? existingFacts
+        .slice(0, 30)
+        .map(
+          (m) =>
+            `- key="${m.key ?? m.id}" [${m.category ?? "general"}] (hits=${m.hitCount ?? 1}): ${m.content.slice(0, 160)}`,
+        )
         .join("\n")
     : "（暂无已有记忆）";
 
@@ -213,16 +256,17 @@ export async function distillRunMemories(
   const answerSnippet = outputText.slice(0, 1200);
 
   const systemInstruction = [
-    "你是 Agent 长期经验提炼器。你的任务是从一次成功的复杂排查记录中，提取**可跨会话复用的稳定经验**，帮助该 Agent 下次遇到同类问题时一步直达，不再盲目搜表或重复试错。",
+    "你是 Agent 长期经验与技能沉淀器。你的任务是从一次**实查成功**的排查记录中，提取**可跨会话复用的稳定正向经验**。",
     "",
-    "严格规则：",
-    "1. 只提取可复用的结构化规律，例如：单号/卡号前缀对应哪个数据源（MCP 名）、哪几张核心表、关键字段名、表关联键、字典表/状态码口径、AIOps 日志源、GitLab 仓库名/核心文件路径、稳定业务规则。",
-    "2. **严禁记录一次性实例数据**：禁止写入具体单号（如 SH26122500000003）、具体用户名/手机号/金额/某天具体报错值；单号必须抽象为前缀规律（如「SH 开头售后单」）。",
-    "3. 如果已有记忆中存在同类 `key`，请沿用该 `key` 并输出合并更新后的更完整版本，避免重复建条目。",
-    "4. 如果本次对话没有值得复用的新路径/表结构/规则（例如只是闲聊、简单问答、或未查到有效结果），必须返回 `{\"memories\": []}`。",
-    "5. 每次最多返回 2 条高价值记忆，每条 `content` 控制在 300 字以内、信息密度高。",
-    "6. 只输出严格 JSON，不要输出任何额外解释：",
-    '{"memories":[{"key":"英文下划线稳定标识","category":"db_route|log_route|code_route|business_rule","content":"具体可复用经验","tags":["关键词1","关键词2"]}]}',
+    "硬性门禁（违反任意一条必须返回空数组）：",
+    "1. **严禁沉淀负向/未命中/猜测类结论**：如果本次排查是「未查到记录」「查无此表」「ID不存在」「工具失败」「推断可能在某库」「因为A库没有所以归属B库」等负向或推测性结论，**必须返回 `{\"memories\": []}`**，绝对禁止写入记忆！",
+    "2. **只沉淀经工具真实命中的正向路径**：只有工具实际返回了真实业务数据、真实存在的库/表/字段、真实命中的日志源或真实读取到的代码仓库与文件路径时，才允许沉淀。",
+    "3. **严禁记录一次性实例数据**：禁止写入具体单号/活动ID/用户名/手机号/金额（如 SH26122500000003、3903）；必须抽象为规律（如「SH开头售后单」「抽奖活动ID」）。",
+    "4. 如果已有记忆中存在同类 `key`，请沿用完全相同的 `key` 并合并更新为更完整准确的版本。",
+    "5. 如果该经验包含完整可复用的多步排查流程，可一并给出 `skillDraft`（含英文 slug `name`、触发 `description`、Markdown 步骤 `body`），系统会在跨会话命中 ≥ 2 次时自动生成待审核的 Agent 专属 Skill 候选。",
+    "6. 每次最多返回 2 条高价值正向记忆，每条 `content` 控制在 300 字以内。",
+    "7. 只输出严格 JSON，不要输出任何额外解释：",
+    '{"memories":[{"key":"英文下划线稳定标识","category":"db_route|log_route|code_route|business_rule","content":"经实查确认的正向经验","tags":["关键词1","关键词2"],"skillDraft":{"name":"english-skill-slug","description":"何时触发此技能","body":"# 排查步骤\\n1. ..."}}]}',
   ].join("\n");
 
   const userContent = [
@@ -242,7 +286,7 @@ export async function distillRunMemories(
     body: JSON.stringify({
       model: llm.modelId,
       temperature: 0.1,
-      max_tokens: 800,
+      max_tokens: 1200,
       messages: [
         { role: "system", content: systemInstruction },
         { role: "user", content: userContent },
@@ -260,6 +304,8 @@ export async function distillRunMemories(
   if (rawMemories.length === 0) return 0;
 
   let savedCount = 0;
+  const sessionId = run.sessionId;
+
   for (const item of rawMemories.slice(0, 2)) {
     if (!item || typeof item !== "object") continue;
     const rec = item as Record<string, unknown>;
@@ -269,6 +315,11 @@ export async function distillRunMemories(
       typeof rec.key === "string" && rec.key.trim()
         ? rec.key.trim().slice(0, 80)
         : undefined;
+
+    if (looksLikeNegativeOrSpeculativeMemory(key ?? "", content)) {
+      continue;
+    }
+
     const category =
       typeof rec.category === "string" && rec.category.trim()
         ? rec.category.trim().slice(0, 40)
@@ -281,8 +332,17 @@ export async function distillRunMemories(
       : [];
 
     const existingMatch = key
-      ? existing.find((m) => m.key?.toLowerCase() === key.toLowerCase())
+      ? existingFacts.find((m) => m.key?.toLowerCase() === key.toLowerCase())
       : undefined;
+    const prevSessions = existingMatch?.sourceSessionIds ?? [];
+    const nextSessions = prevSessions.includes(sessionId)
+      ? prevSessions
+      : [...prevSessions, sessionId].slice(-20);
+    const nextHitCount = Math.max(
+      (existingMatch?.hitCount ?? 0) + (prevSessions.includes(sessionId) ? 0 : 1),
+      nextSessions.length,
+    );
+
     const now = new Date().toISOString();
     const record: AgentMemoryRecord = {
       id: existingMatch?.id ?? `mem_${randomUUID().replace(/-/g, "").slice(0, 12)}`,
@@ -292,11 +352,72 @@ export async function distillRunMemories(
       category,
       content: content.slice(0, 1200),
       tags,
+      hitCount: nextHitCount,
+      sourceSessionIds: nextSessions,
       createdAt: existingMatch?.createdAt ?? now,
       updatedAt: now,
     };
     await store.saveAgentMemory(record);
     savedCount += 1;
+
+    // Cross-session promotion: once confirmed across >= 2 distinct sessions,
+    // automatically synthesize/update a pending Skill Candidate for THIS Agent.
+    if (nextSessions.length >= 2) {
+      const draftObj =
+        rec.skillDraft && typeof rec.skillDraft === "object"
+          ? (rec.skillDraft as Record<string, unknown>)
+          : undefined;
+      const candidateSlug = sanitizeSkillSlug(
+        (typeof draftObj?.name === "string" && draftObj.name.trim()) ||
+          key ||
+          "auto-skill",
+      );
+      const candKey = `cand:${candidateSlug}`;
+      const existingCand = existingCandidates.find(
+        (c) => c.key?.toLowerCase() === candKey.toLowerCase(),
+      );
+      // Respect dismissed or already-approved candidates
+      if (
+        existingCand?.candidate?.status === "dismissed" ||
+        existingCand?.candidate?.status === "approved"
+      ) {
+        continue;
+      }
+
+      const candDescription =
+        (typeof draftObj?.description === "string" && draftObj.description.trim()) ||
+        content.slice(0, 120);
+      const candBody =
+        (typeof draftObj?.body === "string" && draftObj.body.trim()) ||
+        `# ${candidateSlug}\n\n## 适用场景\n${candDescription}\n\n## 经核实的标准排查路径\n${content}`;
+
+      const candidateDraft: SkillCandidateDraft = {
+        name: candidateSlug,
+        description: candDescription,
+        body: candBody,
+        tags,
+        status: "pending",
+        trigger: "auto",
+        hitCount: nextHitCount,
+        sourceSessionIds: nextSessions,
+      };
+
+      const candRecord: AgentMemoryRecord = {
+        id: existingCand?.id ?? `cand_${randomUUID().replace(/-/g, "").slice(0, 12)}`,
+        spaceId,
+        agentId,
+        key: candKey,
+        category: SKILL_CANDIDATE_CATEGORY,
+        content: candDescription,
+        tags,
+        hitCount: nextHitCount,
+        sourceSessionIds: nextSessions,
+        candidate: candidateDraft,
+        createdAt: existingCand?.createdAt ?? now,
+        updatedAt: now,
+      };
+      await store.saveAgentMemory(candRecord);
+    }
   }
 
   return savedCount;

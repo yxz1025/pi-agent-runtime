@@ -63,6 +63,7 @@ import type {
   UpdateModelSettingsInput,
 } from "../types.ts";
 import { RunExecutor } from "./executor.ts";
+import { SKILL_CANDIDATE_CATEGORY } from "./memory-distiller.ts";
 import {
   fetchProviderModelCatalog,
   type CatalogModelItem,
@@ -1393,7 +1394,152 @@ export class AgentRuntime {
   }
 
   async listAgentMemories(agentId: string, query?: string, limit = 50) {
-    return this.store.listAgentMemories({ agentId, query, limit });
+    const all = await this.store.listAgentMemories({ agentId, query, limit: Math.max(limit, 100) });
+    return all
+      .filter((m) => m.category !== SKILL_CANDIDATE_CATEGORY)
+      .slice(0, limit);
+  }
+
+  async listAgentSkillCandidates(agentId: string) {
+    const all = await this.store.listAgentMemories({ agentId, limit: 200 });
+    return all
+      .filter((m) => m.category === SKILL_CANDIDATE_CATEGORY && m.candidate)
+      .sort((a, b) => {
+        const rank = (s?: string) => (s === "pending" ? 0 : s === "approved" ? 1 : 2);
+        return (
+          rank(a.candidate?.status) - rank(b.candidate?.status) ||
+          b.updatedAt.localeCompare(a.updatedAt)
+        );
+      });
+  }
+
+  async promoteMemoryToSkillCandidate(agentId: string, memoryId: string) {
+    const agent = await this.store.getAgent(agentId);
+    if (!agent) throw new Error(`Agent "${agentId}" not found.`);
+    const all = await this.store.listAgentMemories({ agentId, limit: 200 });
+    const mem = all.find((m) => m.id === memoryId);
+    if (!mem) throw new Error(`Memory "${memoryId}" not found.`);
+
+    const rawSlug = (mem.key || mem.id)
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9._-]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 56);
+    const slug = rawSlug || `agent-skill-${Date.now().toString(36)}`;
+    const candKey = `cand:${slug}`;
+    const existing = all.find(
+      (m) => m.category === SKILL_CANDIDATE_CATEGORY && m.key?.toLowerCase() === candKey.toLowerCase(),
+    );
+    const now = new Date().toISOString();
+    const description = mem.content.slice(0, 120);
+    const body = `# ${slug}\n\n## 适用场景\n${description}\n\n## 经核实的标准排查路径\n${mem.content}`;
+    const record = {
+      id: existing?.id ?? `cand_${randomUUID().replace(/-/g, "").slice(0, 12)}`,
+      spaceId: agent.spaceId,
+      agentId,
+      key: candKey,
+      category: SKILL_CANDIDATE_CATEGORY,
+      content: description,
+      tags: mem.tags ?? [],
+      hitCount: mem.hitCount ?? 1,
+      sourceSessionIds: mem.sourceSessionIds ?? [],
+      candidate: {
+        name: slug,
+        description,
+        body,
+        tags: mem.tags ?? [],
+        status: "pending" as const,
+        trigger: "manual" as const,
+        hitCount: mem.hitCount ?? 1,
+        sourceSessionIds: mem.sourceSessionIds ?? [],
+      },
+      createdAt: existing?.createdAt ?? now,
+      updatedAt: now,
+    };
+    await this.store.saveAgentMemory(record);
+    return record;
+  }
+
+  async approveAgentSkillCandidate(
+    agentId: string,
+    candidateId: string,
+    overrides?: { name?: string; description?: string; body?: string; tags?: string[] },
+  ) {
+    const agent = await this.store.getAgent(agentId);
+    if (!agent) throw new Error(`Agent "${agentId}" not found.`);
+    const all = await this.store.listAgentMemories({ agentId, limit: 200 });
+    const record = all.find(
+      (m) => m.id === candidateId && m.category === SKILL_CANDIDATE_CATEGORY && m.candidate,
+    );
+    if (!record || !record.candidate) {
+      throw new Error(`Skill candidate "${candidateId}" not found.`);
+    }
+
+    const rawName = (overrides?.name?.trim() || record.candidate.name)
+      .replace(/[^a-zA-Z0-9._-]+/g, "-")
+      .replace(/^-+|-+$/g, "");
+    if (!rawName) throw new Error("技能名称无效，请使用英文/数字/连字符。");
+
+    const description = (overrides?.description ?? record.candidate.description).trim();
+    const body = (overrides?.body ?? record.candidate.body).trim();
+    const tags = overrides?.tags
+      ? overrides.tags.map((t) => t.trim()).filter(Boolean)
+      : record.candidate.tags ?? [];
+
+    // Install skill scoped exclusively to this Agent (ownerAgentId = agent.id)
+    const savedSkill = await this.skills.upsertSkillAsync(rawName, {
+      spaceId: agent.spaceId,
+      ownerAgentId: agent.id,
+      source: "evolved",
+      description,
+      tags,
+      body,
+    });
+
+    // Auto-attach ONLY to this Agent and hot-sync active sessions
+    const nextSkillNames = Array.from(
+      new Set([...(agent.config.skillNames ?? []), savedSkill.name]),
+    );
+    await this.updateAgent(agent.id, {
+      skillNames: nextSkillNames,
+      changeNote: `审核通过专属沉淀技能：${savedSkill.name}`,
+    });
+
+    const now = new Date().toISOString();
+    record.candidate = {
+      ...record.candidate,
+      name: savedSkill.name,
+      description,
+      body,
+      tags,
+      status: "approved",
+      approvedSkillName: savedSkill.name,
+      reviewedAt: now,
+    };
+    record.updatedAt = now;
+    await this.store.saveAgentMemory(record);
+
+    return { candidate: record, skill: savedSkill };
+  }
+
+  async dismissAgentSkillCandidate(agentId: string, candidateId: string) {
+    const all = await this.store.listAgentMemories({ agentId, limit: 200 });
+    const record = all.find(
+      (m) => m.id === candidateId && m.category === SKILL_CANDIDATE_CATEGORY && m.candidate,
+    );
+    if (!record || !record.candidate) {
+      throw new Error(`Skill candidate "${candidateId}" not found.`);
+    }
+    const now = new Date().toISOString();
+    record.candidate = {
+      ...record.candidate,
+      status: "dismissed",
+      reviewedAt: now,
+    };
+    record.updatedAt = now;
+    await this.store.saveAgentMemory(record);
+    return record;
   }
 
   async upsertAgentMemory(

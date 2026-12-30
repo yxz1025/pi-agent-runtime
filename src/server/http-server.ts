@@ -551,6 +551,49 @@ export async function startRuntimeHttpServer(
         const deleted = await runtime.deleteAgentMemory(memoryId);
         return sendJson(res, deleted ? 200 : 404, { deleted });
       }
+      const adminAgentMemoryPromoteMatch = pathname.match(
+        /^\/v1\/admin\/agents\/([^/]+)\/memories\/([^/]+)\/promote$/,
+      );
+      if (method === "POST" && adminAgentMemoryPromoteMatch) {
+        const agentId = decodeURIComponent(adminAgentMemoryPromoteMatch[1]);
+        const memoryId = decodeURIComponent(adminAgentMemoryPromoteMatch[2]);
+        const candidate = await runtime.promoteMemoryToSkillCandidate(agentId, memoryId);
+        return sendJson(res, 200, candidate);
+      }
+
+      const adminAgentCandidatesMatch = pathname.match(
+        /^\/v1\/admin\/agents\/([^/]+)\/skill-candidates$/,
+      );
+      if (method === "GET" && adminAgentCandidatesMatch) {
+        const agentId = decodeURIComponent(adminAgentCandidatesMatch[1]);
+        const candidates = await runtime.listAgentSkillCandidates(agentId);
+        return sendJson(res, 200, { candidates });
+      }
+      const adminAgentCandidateApproveMatch = pathname.match(
+        /^\/v1\/admin\/agents\/([^/]+)\/skill-candidates\/([^/]+)\/approve$/,
+      );
+      if (method === "POST" && adminAgentCandidateApproveMatch) {
+        const agentId = decodeURIComponent(adminAgentCandidateApproveMatch[1]);
+        const candidateId = decodeURIComponent(adminAgentCandidateApproveMatch[2]);
+        const { data } = await readJsonBody<{
+          name?: string;
+          description?: string;
+          body?: string;
+          tags?: string[];
+        }>(req);
+        const result = await runtime.approveAgentSkillCandidate(agentId, candidateId, data);
+        return sendJson(res, 200, result);
+      }
+      const adminAgentCandidateDismissMatch = pathname.match(
+        /^\/v1\/admin\/agents\/([^/]+)\/skill-candidates\/([^/]+)\/dismiss$/,
+      );
+      if (method === "POST" && adminAgentCandidateDismissMatch) {
+        const agentId = decodeURIComponent(adminAgentCandidateDismissMatch[1]);
+        const candidateId = decodeURIComponent(adminAgentCandidateDismissMatch[2]);
+        const updated = await runtime.dismissAgentSkillCandidate(agentId, candidateId);
+        return sendJson(res, 200, updated);
+      }
+
 
       const adminAgentTriggersMatch = pathname.match(
         /^\/v1\/admin\/agents\/([^/]+)\/triggers$/,

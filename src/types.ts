@@ -318,6 +318,8 @@ export interface ResumeRunInput {
 export interface SkillMetadata {
   name: string;
   spaceId?: string;
+  ownerAgentId?: string;
+  source?: "local" | "skillhub" | "evolved";
   description: string;
   filePath: string;
   tags: string[];
@@ -478,6 +480,8 @@ export interface UpdateModelSettingsInput {
 
 export interface UpsertSkillInput {
   spaceId?: string;
+  ownerAgentId?: string;
+  source?: "local" | "skillhub" | "evolved";
   description?: string;
   tags?: string[];
   disabled?: boolean;
@@ -784,6 +788,19 @@ export interface UpdateCustomToolInput {
 
 // ── Agent Long-Term Memory ──
 
+export interface SkillCandidateDraft {
+  name: string;
+  description: string;
+  body: string;
+  tags: string[];
+  status: "pending" | "approved" | "dismissed";
+  trigger: "auto" | "manual";
+  hitCount: number;
+  sourceSessionIds: string[];
+  approvedSkillName?: string;
+  reviewedAt?: string;
+}
+
 export interface AgentMemoryRecord {
   id: string;
   spaceId?: string;
@@ -792,6 +809,9 @@ export interface AgentMemoryRecord {
   category?: string;
   content: string;
   tags: string[];
+  hitCount?: number;
+  sourceSessionIds?: string[];
+  candidate?: SkillCandidateDraft;
   createdAt: string;
   updatedAt: string;
 }

@@ -254,6 +254,8 @@ export class SkillRegistry {
     const doc: SkillDocument = {
       name: safeName,
       spaceId: input.spaceId?.trim() || undefined,
+      ownerAgentId: input.ownerAgentId?.trim() || undefined,
+      source: input.source ?? "local",
       description: (input.description ?? "").trim(),
       tags: (input.tags ?? []).map((t) => t.trim()).filter(Boolean),
       disabled: input.disabled === true,
