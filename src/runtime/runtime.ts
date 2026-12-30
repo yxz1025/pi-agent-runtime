@@ -202,6 +202,7 @@ export class AgentRuntime {
       this.events,
       () => [...this.hostTools.values()],
       this.sandbox,
+      this.artifacts,
     );
     this.triggers = new TriggerRegistry(
       this.store,

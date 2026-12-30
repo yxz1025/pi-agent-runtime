@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
+import type { ArtifactStore } from "../artifacts/artifact-store.ts";
 import type { RuntimeConfig } from "../config.ts";
 import type { RuntimeEventBus } from "../events/event-bus.ts";
 import { dispatchSignedWebhook } from "../events/webhook-dispatcher.ts";
@@ -86,6 +87,7 @@ export class RunExecutor {
     private readonly eventBus: RuntimeEventBus,
     private readonly getHostTools: () => HostTool[],
     private readonly sandboxManager?: SandboxManager,
+    private readonly artifactStore?: ArtifactStore,
   ) {}
 
   async startRun(input: StartRunInput): Promise<RunRecord> {
@@ -645,6 +647,8 @@ export class RunExecutor {
             secret: this.config.webhookSecret,
           }),
         store: this.store,
+        artifactStore: this.artifactStore,
+        sandboxEnabled: shouldUseSandbox,
         spaceId: session.spaceId,
         agentId: session.agentId,
         sessionId: session.id,

@@ -1,6 +1,9 @@
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
 import { Type } from "typebox";
 import type { AgentTool } from "@earendil-works/pi-agent-core";
+import type { ArtifactStore } from "../artifacts/artifact-store.ts";
 import type { StateStore } from "../store/store.ts";
 import type { BuiltinToolName, CallerContext } from "../types.ts";
 import type { SkillRegistry } from "../skills/skill-registry.ts";
@@ -83,6 +86,8 @@ export interface BuiltinToolsContext {
   httpTimeoutMs: number;
   dispatchWebhook: (url: string, payload: Record<string, unknown>) => Promise<{ status: number; ok: boolean }>;
   store?: StateStore;
+  artifactStore?: ArtifactStore;
+  sandboxEnabled?: boolean;
   spaceId?: string;
   agentId?: string;
   sessionId?: string;
@@ -258,24 +263,137 @@ export function createBuiltinTools(ctx: BuiltinToolsContext): AgentTool<any>[] {
       name: "read_skill",
       label: "Read Skill",
       description:
-        "Read the full procedural instructions of an attached skill by name.",
+        "Read an attached skill's SKILL.md instructions (omit filePath) or read/search any bundled reference/script file inside the skill package (provide filePath, e.g. 'references/service-map.json').",
       parameters: Type.Object({
         name: Type.String({ description: "Exact skill name from the available skills list" }),
+        filePath: Type.Optional(
+          Type.String({
+            description:
+              "Optional relative file path inside the skill package (e.g. 'references/service-map.json'). Omit to read SKILL.md and list all bundled files.",
+          }),
+        ),
+        search: Type.Optional(
+          Type.String({
+            description:
+              "Optional case-insensitive keyword filter when reading a large bundled file; returns matching lines with surrounding context.",
+          }),
+        ),
       }),
       async execute(_toolCallId, rawParams) {
-        const params = rawParams as { name: string };
+        const params = rawParams as { name: string; filePath?: string; search?: string };
         const doc = ctx.skillRegistry.get(params.name);
         if (!doc) {
           throw new Error(`Skill "${params.name}" not found.`);
         }
+
+        const relPath = params.filePath?.trim().replace(/\\/g, "/").replace(/^\/+/, "");
+        if (!relPath) {
+          const files = doc.packageFiles ?? [];
+          let extra = "";
+          if (files.length > 0) {
+            const listed = files.slice(0, 80).map((f) => `- \`${f}\``).join("\n");
+            const more = files.length > 80 ? `\n- ... (${files.length - 80} more files)` : "";
+            const sandboxHint = ctx.sandboxEnabled
+              ? `These files are also synced in sandbox at \`/workspace/skills/${doc.name}/<filePath>\` (use \`sandbox_exec\` to run scripts), or call \`read_skill(name="${doc.name}", filePath="<path>", search?="<keyword>")\` directly.`
+              : `Use \`read_skill(name="${doc.name}", filePath="<path>", search?="<keyword>")\` to read or search any bundled file directly.`;
+            extra = `\n\n## Bundled Skill Package Files (${files.length})\n${sandboxHint}\n${listed}${more}`;
+          }
+          return {
+            content: [
+              {
+                type: "text",
+                text: `# Skill: ${doc.name}\n\n${doc.body}${extra}`,
+              },
+            ],
+            details: {
+              name: doc.name,
+              filePath: doc.filePath,
+              packageFilesCount: files.length,
+            },
+          };
+        }
+
+        if (relPath.includes("..")) {
+          throw new Error(`Invalid relative filePath: "${relPath}"`);
+        }
+
+        let fileText: string | undefined;
+        if (doc.packageKey && ctx.artifactStore) {
+          const rawBundle = await ctx.artifactStore.get(doc.packageKey);
+          if (rawBundle) {
+            const parsed = JSON.parse(rawBundle.toString("utf-8")) as {
+              files?: Array<{ path: string; contentBase64: string }>;
+            };
+            const target = (parsed.files ?? []).find(
+              (f) => f.path.toLowerCase() === relPath.toLowerCase(),
+            );
+            if (target) {
+              fileText = Buffer.from(target.contentBase64, "base64").toString("utf-8");
+            }
+          }
+        } else if (doc.filePath && !doc.filePath.startsWith("store://") && !doc.filePath.startsWith("artifact://")) {
+          const skillDir = dirname(doc.filePath);
+          const abs = resolve(skillDir, relPath);
+          if (abs.startsWith(resolve(skillDir))) {
+            try {
+              fileText = readFileSync(abs, "utf-8");
+            } catch {
+              fileText = undefined;
+            }
+          }
+        }
+
+        if (fileText === undefined) {
+          const available = (doc.packageFiles ?? []).slice(0, 40).join(", ");
+          throw new Error(
+            `File "${relPath}" not found in skill "${doc.name}".` +
+              (available ? ` Available files: ${available}` : ""),
+          );
+        }
+
+        const searchTerm = params.search?.trim().toLowerCase();
+        const MAX_CHARS = 24_000;
+        let outputText = fileText;
+
+        if (searchTerm) {
+          const lines = fileText.split(/\r?\n/);
+          const matchedIndices = new Set<number>();
+          for (let i = 0; i < lines.length; i++) {
+            if (lines[i].toLowerCase().includes(searchTerm)) {
+              for (let j = Math.max(0, i - 3); j <= Math.min(lines.length - 1, i + 5); j++) {
+                matchedIndices.add(j);
+              }
+            }
+          }
+          if (matchedIndices.size === 0) {
+            outputText = `No lines matching "${params.search}" found in ${doc.name}/${relPath} (${lines.length} lines total).`;
+          } else {
+            const sorted = [...matchedIndices].sort((a, b) => a - b);
+            const chunks: string[] = [];
+            let prev = -2;
+            for (const idx of sorted) {
+              if (idx > prev + 1 && chunks.length > 0) chunks.push("---");
+              chunks.push(`${idx + 1}: ${lines[idx]}`);
+              prev = idx;
+            }
+            outputText = chunks.join("\n");
+          }
+        }
+
+        if (outputText.length > MAX_CHARS) {
+          outputText =
+            outputText.slice(0, MAX_CHARS) +
+            `\n\n...[truncated at ${MAX_CHARS} chars; pass the \`search\` parameter to filter specific entries]`;
+        }
+
         return {
           content: [
             {
               type: "text",
-              text: `# Skill: ${doc.name}\n\n${doc.body}`,
+              text: `# Skill File: ${doc.name}/${relPath}\n\n${outputText}`,
             },
           ],
-          details: { name: doc.name, filePath: doc.filePath },
+          details: { name: doc.name, filePath: relPath, chars: outputText.length },
         };
       },
     });
